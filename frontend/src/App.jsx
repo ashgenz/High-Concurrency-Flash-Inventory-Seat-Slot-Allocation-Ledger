@@ -2,7 +2,7 @@ import React from 'react';
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import Navbar from './components/Navbar';
 import HomePage from './pages/HomePage';
-import DashboardPage from './pages/DashboardPage';
+import DashboardPage from './pages/trafficSimulation&Mgmt.jsx';
 import ColdplayPage from './pages/ColdplayPage';
 import AirplanePage from './pages/AirplanePage';
 
