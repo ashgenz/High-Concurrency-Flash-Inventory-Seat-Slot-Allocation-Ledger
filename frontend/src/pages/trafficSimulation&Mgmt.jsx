@@ -46,6 +46,12 @@ const INITIAL_COMPONENTS = [
   { id: 'postgres', name: 'PostgreSQL Sharded Primary', layer: 'db', rps: 110, latencyMs: 52, queueDepth: 8, errorRate: 0.2, saturation: 35, bottleneckThreshold: 75 },
 ];
 
+const DEFAULT_LOGS = [
+  { id: 'def-warn-1', level: 'WARN', source: 'cinema-imax', message: '2 seats stuck in payment callback window' },
+  { id: 'def-warn-2', level: 'WARN', source: 'payment-gw', message: 'Latency baseline above 300ms target' },
+  { id: 'def-err-1', level: 'ERROR', source: 'ledger-svc', message: 'Simulated lock contention threshold sample (non-blocking)' },
+];
+
 const STATUS_STYLES = {
   GOOD: {
     badge: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40',
@@ -107,9 +113,8 @@ export default function TrafficSimulationMgmt() {
   }, []);
 
   const health = useMemo(() => {
-    const warnings = [];
-    const problems = [];
-    let severity = 'GOOD';
+    const warnings = [...DEFAULT_LOGS.filter((l) => l.level === 'WARN')];
+    const problems = [...DEFAULT_LOGS.filter((l) => l.level === 'ERROR')];
 
     const allPools = Object.values(pools);
     const totalSeats = allPools.reduce((acc, p) => acc + p.total, 0);
@@ -129,33 +134,21 @@ export default function TrafficSimulationMgmt() {
     const invariantBroken = allPools.some((p) => !computePoolInvariantValid(p));
     const zeroAvailPools = allPools.filter((p) => p.available === 0);
 
-    if (invariantBroken) problems.push('Inventory conservation invariant violated');
-    if (badSatComps.length > 0) problems.push(`Bottleneck hit: ${badSatComps.map((c) => c.name).join(', ')} (>=90% sat)`);
-    if (highErrComps.length > 0) problems.push(`Elevated errors: ${highErrComps.map((c) => `${c.name} ${c.errorRate.toFixed(1)}%`).join(', ')}`);
-    if (stuckRatio >= 0.18) problems.push(`Critical payment-stuck count (${totalStuck} seats)`);
-    if (zeroAvailPools.length === allPools.length) problems.push('All ticket pools exhausted (0 available)');
+    if (invariantBroken) problems.push({ id: 'inv', level: 'ERROR', source: 'ledger', message: 'Inventory conservation invariant violated' });
+    if (badSatComps.length > 0) problems.push({ id: 'sat', level: 'ERROR', source: 'cluster', message: `Bottleneck hit: ${badSatComps.map((c) => c.name).join(', ')} (>=90% sat)` });
+    if (highErrComps.length > 0) problems.push({ id: 'err', level: 'ERROR', source: 'errors', message: `Elevated errors: ${highErrComps.map((c) => `${c.name} ${c.errorRate.toFixed(1)}%`).join(', ')}` });
+    if (stuckRatio >= 0.18) problems.push({ id: 'stuck', level: 'ERROR', source: 'payments', message: `Critical payment-stuck count (${totalStuck} seats)` });
+    if (zeroAvailPools.length === allPools.length) problems.push({ id: 'soldout', level: 'ERROR', source: 'pools', message: 'All ticket pools exhausted (0 available)' });
 
-    if (warnSatComps.length > 0) warnings.push(`Near bottleneck: ${warnSatComps.map((c) => c.name).join(', ')}`);
-    if (holdRatio >= 0.15) warnings.push(`High hold congestion (${holdLoadCount} held/stuck)`);
-    if (stuckRatio >= 0.06 && stuckRatio < 0.18) warnings.push(`Payment stuck buildup (${totalStuck} seats)`);
-    if (maxLatencyComp.latencyMs >= 900) warnings.push(`Latency spike on ${maxLatencyComp.name} (${formatLatency(maxLatencyComp.latencyMs)})`);
-    if (zeroAvailPools.length > 0 && zeroAvailPools.length < allPools.length) warnings.push(`${zeroAvailPools.map((p) => p.label).join(', ')} sold out`);
+    if (warnSatComps.length > 0) warnings.push({ id: 'wsat', level: 'WARN', source: 'cluster', message: `Near bottleneck: ${warnSatComps.map((c) => c.name).join(', ')}` });
+    if (holdRatio >= 0.15) warnings.push({ id: 'hold', level: 'WARN', source: 'holds', message: `High hold congestion (${holdLoadCount} held/stuck)` });
+    if (stuckRatio >= 0.06 && stuckRatio < 0.18) warnings.push({ id: 'wstuck', level: 'WARN', source: 'payments', message: `Payment stuck buildup (${totalStuck} seats)` });
+    if (maxLatencyComp.latencyMs >= 900) warnings.push({ id: 'lat', level: 'WARN', source: 'latency', message: `Latency spike on ${maxLatencyComp.name} (${formatLatency(maxLatencyComp.latencyMs)})` });
+    if (zeroAvailPools.length > 0 && zeroAvailPools.length < allPools.length) warnings.push({ id: 'part', level: 'WARN', source: 'pools', message: `${zeroAvailPools.map((p) => p.label).join(', ')} sold out` });
 
-    if (problems.length > 0) {
-      severity = 'BAD';
-    } else if (warnings.length > 0) {
-      severity = 'WARNING';
-    }
+    const severity = problems.length > 0 ? 'BAD' : warnings.length > 0 ? 'WARNING' : 'GOOD';
 
-    return {
-      severity,
-      warnings,
-      problems,
-      holdLoadCount,
-      totalStuck,
-      hottestComp,
-      maxLatencyComp,
-    };
+    return { severity, warnings, problems, holdLoadCount, totalStuck, hottestComp, maxLatencyComp };
   }, [pools, components]);
 
   useEffect(() => {
@@ -321,14 +314,7 @@ export default function TrafficSimulationMgmt() {
             ).toFixed(2)
           );
 
-          return {
-            ...c,
-            rps: nextRps,
-            latencyMs: nextLatency,
-            queueDepth: nextQueue,
-            errorRate: nextErr,
-            saturation: nextSat,
-          };
+          return { ...c, rps: nextRps, latencyMs: nextLatency, queueDepth: nextQueue, errorRate: nextErr, saturation: nextSat };
         })
       );
 
@@ -365,12 +351,7 @@ export default function TrafficSimulationMgmt() {
       nextShards[0].version += 1;
       return {
         ...prev,
-        [poolKey]: {
-          ...p,
-          available: p.available + recovered,
-          paymentStuck: 0,
-          shards: nextShards,
-        },
+        [poolKey]: { ...p, available: p.available + recovered, paymentStuck: 0, shards: nextShards },
       };
     });
     pushLog('RECOVER', poolKey, 'Released stuck payments back to available pool');
@@ -388,77 +369,63 @@ export default function TrafficSimulationMgmt() {
   const statusStyle = STATUS_STYLES[health.severity];
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-6 space-y-6">
-      {/* 1. TITLE BEFORE BOTH BOXES + STATUS BOX & METRICS BOX */}
-      <section className="space-y-4">
-        <h1 className="text-xl md:text-2xl font-bold tracking-tight">
+    <div className="min-h-screen bg-slate-950 text-slate-100 p-3 sm:p-5 md:p-6 space-y-5 overflow-x-hidden">
+      {/* 1. TITLE BEFORE BOTH BOXES + STATUS LOG BOX & METRICS BOX */}
+      <section className="space-y-3.5">
+        <h1 className="text-lg sm:text-2xl font-bold tracking-tight">
           Traffic Simulation &amp; Bottleneck Management
         </h1>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {/* Status Box */}
+          {/* Status Box with Yellow/Red Logs */}
           <div className={`rounded-2xl border p-4 space-y-3 ${statusStyle.box}`}>
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold border ${statusStyle.badge}`}>
                 <span className={`h-2.5 w-2.5 rounded-full ${statusStyle.dot} ${isRunning ? 'animate-ping' : ''}`} />
                 SYSTEM STATUS: {health.severity}
               </span>
+              <span className="text-[11px] font-mono text-slate-400">
+                {health.problems.length} err • {health.warnings.length} warn
+              </span>
             </div>
 
-            {health.problems.length === 0 && health.warnings.length === 0 ? (
-              <p className="text-sm text-emerald-200/90">
-                All shards balanced, idempotency healthy, latencies within SLA.
-              </p>
-            ) : (
-              <div className="space-y-2 text-xs">
-                {health.problems.length > 0 && (
-                  <div className="space-y-1">
-                    <div className="font-semibold uppercase tracking-wider text-rose-300">Problems</div>
-                    <ul className="space-y-1">
-                      {health.problems.map((item, idx) => (
-                        <li
-                          key={idx}
-                          className="rounded-lg border border-rose-500/40 bg-rose-950/50 px-3 py-1.5 text-rose-200"
-                        >
-                          {item}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                {health.warnings.length > 0 && (
-                  <div className="space-y-1">
-                    <div className="font-semibold uppercase tracking-wider text-amber-300">Warnings</div>
-                    <ul className="space-y-1">
-                      {health.warnings.map((item, idx) => (
-                        <li
-                          key={idx}
-                          className="rounded-lg border border-amber-500/40 bg-amber-950/45 px-3 py-1.5 text-amber-200"
-                        >
-                          {item}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </div>
-            )}
+            <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1 font-mono text-xs">
+              {health.problems.map((item) => (
+                <div
+                  key={item.id}
+                  className="rounded-lg border border-rose-500/45 bg-rose-950/55 px-2.5 py-1.5 text-rose-200 flex items-start gap-2"
+                >
+                  <span className="shrink-0 font-bold text-rose-300">[ERR]</span>
+                  <span className="text-rose-300/80 shrink-0">{item.source}:</span>
+                  <span className="break-words">{item.message}</span>
+                </div>
+              ))}
+              {health.warnings.map((item) => (
+                <div
+                  key={item.id}
+                  className="rounded-lg border border-amber-500/45 bg-amber-950/50 px-2.5 py-1.5 text-amber-200 flex items-start gap-2"
+                >
+                  <span className="shrink-0 font-bold text-amber-300">[WARN]</span>
+                  <span className="text-amber-300/80 shrink-0">{item.source}:</span>
+                  <span className="break-words">{item.message}</span>
+                </div>
+              ))}
+            </div>
           </div>
 
           {/* Metrics Box (raw numbers, no %) */}
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 grid grid-cols-3 gap-3 text-center content-center">
-            <div className="rounded-xl bg-slate-950/80 border border-slate-800 px-3 py-3">
-              <div className="text-[11px] text-slate-400">Hold Load</div>
-              <div className="text-2xl font-bold text-amber-300">{health.holdLoadCount}</div>
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 grid grid-cols-3 gap-2.5 sm:gap-3 text-center content-center">
+            <div className="rounded-xl bg-slate-950/80 border border-slate-800 px-2 sm:px-3 py-3">
+              <div className="text-[10px] sm:text-[11px] text-slate-400">Hold Load</div>
+              <div className="text-xl sm:text-2xl font-bold text-amber-300">{health.holdLoadCount}</div>
             </div>
-            <div className="rounded-xl bg-slate-950/80 border border-slate-800 px-3 py-3">
-              <div className="text-[11px] text-slate-400">Payment Stuck</div>
-              <div className="text-2xl font-bold text-rose-300">{health.totalStuck}</div>
+            <div className="rounded-xl bg-slate-950/80 border border-slate-800 px-2 sm:px-3 py-3">
+              <div className="text-[10px] sm:text-[11px] text-slate-400">Payment Stuck</div>
+              <div className="text-xl sm:text-2xl font-bold text-rose-300">{health.totalStuck}</div>
             </div>
-            <div className="rounded-xl bg-slate-950/80 border border-slate-800 px-3 py-3">
-              <div className="text-[11px] text-slate-400">Peak Latency</div>
-              <div className="text-2xl font-bold text-cyan-300">{formatLatency(health.maxLatencyComp.latencyMs)}</div>
+            <div className="rounded-xl bg-slate-950/80 border border-slate-800 px-2 sm:px-3 py-3">
+              <div className="text-[10px] sm:text-[11px] text-slate-400">Peak Latency</div>
+              <div className="text-xl sm:text-2xl font-bold text-cyan-300">{formatLatency(health.maxLatencyComp.latencyMs)}</div>
             </div>
           </div>
         </div>
@@ -470,45 +437,45 @@ export default function TrafficSimulationMgmt() {
           const valid = computePoolInvariantValid(pool);
           const holdShare = Math.round(((pool.held + pool.paymentStuck) / pool.total) * 100);
           return (
-            <div key={pool.id} className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-lg font-semibold">{pool.label}</h2>
-                    <span className="text-xs font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300">
+            <div key={pool.id} className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 sm:p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h2 className="text-base sm:text-lg font-semibold">{pool.label}</h2>
+                    <span className="text-xs font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 break-all">
                       {pool.route}
                     </span>
                   </div>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Invariant: {valid ? 'VALID (avail + held + sold + stuck == total)' : 'INVALID'} • Hold+Stuck Share: {holdShare}%
+                    Invariant: {valid ? 'VALID' : 'INVALID'} • Hold+Stuck Share: {holdShare}%
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => releaseStuckPayments(pool.id)}
                   disabled={pool.paymentStuck === 0}
-                  className="text-xs px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
+                  className="text-xs px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 cursor-pointer shrink-0"
                 >
                   Release Stuck ({pool.paymentStuck})
                 </button>
               </div>
 
-              <div className="grid grid-cols-4 gap-2.5">
-                <div className="rounded-xl bg-slate-950/70 border border-emerald-500/20 p-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className="rounded-xl bg-slate-950/70 border border-emerald-500/20 p-2.5 sm:p-3">
                   <div className="text-[11px] text-emerald-300/80">Available</div>
-                  <div className="text-2xl font-bold text-emerald-300">{pool.available}</div>
+                  <div className="text-xl sm:text-2xl font-bold text-emerald-300">{pool.available}</div>
                 </div>
-                <div className="rounded-xl bg-slate-950/70 border border-amber-500/20 p-3">
+                <div className="rounded-xl bg-slate-950/70 border border-amber-500/20 p-2.5 sm:p-3">
                   <div className="text-[11px] text-amber-300/80">In Hold</div>
-                  <div className="text-2xl font-bold text-amber-300">{pool.held}</div>
+                  <div className="text-xl sm:text-2xl font-bold text-amber-300">{pool.held}</div>
                 </div>
-                <div className="rounded-xl bg-slate-950/70 border border-rose-500/20 p-3">
+                <div className="rounded-xl bg-slate-950/70 border border-rose-500/20 p-2.5 sm:p-3">
                   <div className="text-[11px] text-rose-300/80">Payment Stuck</div>
-                  <div className="text-2xl font-bold text-rose-300">{pool.paymentStuck}</div>
+                  <div className="text-xl sm:text-2xl font-bold text-rose-300">{pool.paymentStuck}</div>
                 </div>
-                <div className="rounded-xl bg-slate-950/70 border border-sky-500/20 p-3">
+                <div className="rounded-xl bg-slate-950/70 border border-sky-500/20 p-2.5 sm:p-3">
                   <div className="text-[11px] text-sky-300/80">Sold / Paid</div>
-                  <div className="text-2xl font-bold text-sky-300">{pool.sold}</div>
+                  <div className="text-xl sm:text-2xl font-bold text-sky-300">{pool.sold}</div>
                 </div>
               </div>
 
@@ -530,11 +497,11 @@ export default function TrafficSimulationMgmt() {
         })}
       </section>
 
-      {/* 3. BOTTLENECK PARAMETERS, TRAFFIC & LATENCY ACROSS ALL COMPONENTS */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
+      {/* 3. COMPONENT BOTTLENECKS */}
+      <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <div>
-            <h2 className="text-lg font-semibold">Component Bottlenecks, Traffic &amp; Latency</h2>
+            <h2 className="text-base sm:text-lg font-semibold">Component Bottlenecks, Traffic &amp; Latency</h2>
             <p className="text-xs text-slate-400">
               Frontend, gateway, Redis, microservices, payment gateway, and sharded database telemetry
             </p>
@@ -544,7 +511,39 @@ export default function TrafficSimulationMgmt() {
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile cards */}
+        <div className="grid grid-cols-1 gap-2.5 md:hidden">
+          {components.map((c) => {
+            const isBad = c.saturation >= 90 || c.errorRate >= 3.5;
+            const isWarn = !isBad && (c.saturation >= c.bottleneckThreshold || c.latencyMs >= 900);
+            return (
+              <div key={c.id} className="rounded-xl bg-slate-950/80 border border-slate-800 p-3 space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-100">{c.name}</span>
+                  <span className="font-mono text-slate-400">{c.layer}</span>
+                </div>
+                <div className="grid grid-cols-4 gap-1.5 font-mono text-[11px]">
+                  <div><span className="text-slate-500 block">RPS</span>{c.rps}</div>
+                  <div><span className="text-slate-500 block">Lat</span>{formatLatency(c.latencyMs)}</div>
+                  <div><span className="text-slate-500 block">Q</span>{c.queueDepth}</div>
+                  <div><span className="text-slate-500 block">Err</span>{c.errorRate.toFixed(1)}%</div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 h-2 rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full ${isBad ? 'bg-rose-500' : isWarn ? 'bg-amber-400' : 'bg-emerald-400'}`}
+                      style={{ width: `${c.saturation}%` }}
+                    />
+                  </div>
+                  <span className="font-mono w-9 text-right">{c.saturation}%</span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Desktop table */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left text-sm border-collapse">
             <thead>
               <tr className="border-b border-slate-800 text-xs uppercase text-slate-400">
@@ -596,15 +595,15 @@ export default function TrafficSimulationMgmt() {
 
       {/* 4. CUSTOMIZABLE TRAFFIC BOMBARDMENT / SIMULATION SECTION */}
       <section className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-        <div className="xl:col-span-2 rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="xl:col-span-2 rounded-2xl border border-slate-800 bg-slate-900/70 p-4 sm:p-5 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h2 className="text-lg font-semibold">Traffic Bombardment Simulator</h2>
+              <h2 className="text-base sm:text-lg font-semibold">Traffic Bombardment Simulator</h2>
               <p className="text-xs text-slate-400">
                 Choose target drop page, customize virtual users, concurrency, retries, and payment stall pressure
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               {!isRunning ? (
                 <button
                   type="button"
@@ -670,15 +669,7 @@ export default function TrafficSimulationMgmt() {
                 <span>Total Users</span>
                 <span className="font-mono text-indigo-300">{totalUsers}</span>
               </div>
-              <input
-                type="range"
-                min={50}
-                max={5000}
-                step={50}
-                value={totalUsers}
-                onChange={(e) => setTotalUsers(Number(e.target.value))}
-                className="w-full accent-indigo-400"
-              />
+              <input type="range" min={50} max={5000} step={50} value={totalUsers} onChange={(e) => setTotalUsers(Number(e.target.value))} className="w-full accent-indigo-400" />
             </label>
 
             <label className="space-y-1 text-xs">
@@ -686,15 +677,7 @@ export default function TrafficSimulationMgmt() {
                 <span>Concurrent Users</span>
                 <span className="font-mono text-indigo-300">{concurrentUsers}</span>
               </div>
-              <input
-                type="range"
-                min={10}
-                max={1000}
-                step={10}
-                value={concurrentUsers}
-                onChange={(e) => setConcurrentUsers(Number(e.target.value))}
-                className="w-full accent-indigo-400"
-              />
+              <input type="range" min={10} max={1000} step={10} value={concurrentUsers} onChange={(e) => setConcurrentUsers(Number(e.target.value))} className="w-full accent-indigo-400" />
             </label>
 
             <label className="space-y-1 text-xs">
@@ -702,15 +685,7 @@ export default function TrafficSimulationMgmt() {
                 <span>Ramp Window (sec)</span>
                 <span className="font-mono text-indigo-300">{rampSeconds}s</span>
               </div>
-              <input
-                type="range"
-                min={2}
-                max={60}
-                step={1}
-                value={rampSeconds}
-                onChange={(e) => setRampSeconds(Number(e.target.value))}
-                className="w-full accent-indigo-400"
-              />
+              <input type="range" min={2} max={60} step={1} value={rampSeconds} onChange={(e) => setRampSeconds(Number(e.target.value))} className="w-full accent-indigo-400" />
             </label>
 
             <label className="space-y-1 text-xs">
@@ -718,15 +693,7 @@ export default function TrafficSimulationMgmt() {
                 <span>Retry / Double-Tap %</span>
                 <span className="font-mono text-amber-300">{retryRatePct}%</span>
               </div>
-              <input
-                type="range"
-                min={0}
-                max={80}
-                step={5}
-                value={retryRatePct}
-                onChange={(e) => setRetryRatePct(Number(e.target.value))}
-                className="w-full accent-amber-400"
-              />
+              <input type="range" min={0} max={80} step={5} value={retryRatePct} onChange={(e) => setRetryRatePct(Number(e.target.value))} className="w-full accent-amber-400" />
             </label>
 
             <label className="space-y-1 text-xs">
@@ -734,15 +701,7 @@ export default function TrafficSimulationMgmt() {
                 <span>Payment Gateway Latency</span>
                 <span className="font-mono text-rose-300">{paymentDelayMs}ms</span>
               </div>
-              <input
-                type="range"
-                min={100}
-                max={3000}
-                step={50}
-                value={paymentDelayMs}
-                onChange={(e) => setPaymentDelayMs(Number(e.target.value))}
-                className="w-full accent-rose-400"
-              />
+              <input type="range" min={100} max={3000} step={50} value={paymentDelayMs} onChange={(e) => setPaymentDelayMs(Number(e.target.value))} className="w-full accent-rose-400" />
             </label>
 
             <label className="space-y-1 text-xs">
@@ -750,20 +709,12 @@ export default function TrafficSimulationMgmt() {
                 <span>Scalper / Bot Spike %</span>
                 <span className="font-mono text-cyan-300">{botSpikePct}%</span>
               </div>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                step={5}
-                value={botSpikePct}
-                onChange={(e) => setBotSpikePct(Number(e.target.value))}
-                className="w-full accent-cyan-400"
-              />
+              <input type="range" min={0} max={100} step={5} value={botSpikePct} onChange={(e) => setBotSpikePct(Number(e.target.value))} className="w-full accent-cyan-400" />
             </label>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-slate-800 text-xs">
-            <div className="flex items-center gap-3 flex-wrap">
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800 text-xs">
+            <div className="flex items-center gap-2 flex-wrap">
               <span className="text-slate-400">Profile:</span>
               {['flash-burst', 'retry-storm', 'payment-stall'].map((mode) => (
                 <button
@@ -777,7 +728,7 @@ export default function TrafficSimulationMgmt() {
                   {mode}
                 </button>
               ))}
-              <label className="inline-flex items-center gap-1.5 text-slate-300 ml-2">
+              <label className="inline-flex items-center gap-1.5 text-slate-300">
                 <span>Seats/Hold:</span>
                 <select
                   value={holdQty}
@@ -798,29 +749,27 @@ export default function TrafficSimulationMgmt() {
                 onChange={(e) => setRedisBypass(e.target.checked)}
                 className="accent-rose-400"
               />
-              <span>Bypass Redis burst cache (stress DB directly)</span>
+              <span>Bypass Redis burst cache</span>
             </label>
           </div>
 
           <div className="rounded-xl bg-slate-950 border border-slate-800 p-3.5 space-y-2">
-            <div className="flex justify-between text-xs font-mono text-slate-300">
+            <div className="flex flex-col sm:flex-row sm:justify-between gap-1 text-xs font-mono text-slate-300">
               <span>Progress: {simProgress.sent} / {simProgress.target || totalUsers} users</span>
-              <span>
-                201={simProgress.ok201} • 200_replay={simProgress.replay200} • 409={simProgress.conflict409} • stuck={simProgress.stuckPay}
+              <span className="break-all">
+                201={simProgress.ok201} • 200={simProgress.replay200} • 409={simProgress.conflict409} • stuck={simProgress.stuckPay}
               </span>
             </div>
             <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
               <div
                 className="h-full bg-indigo-400 transition-all duration-300"
-                style={{
-                  width: `${simProgress.target ? Math.min(100, (simProgress.sent / simProgress.target) * 100) : 0}%`,
-                }}
+                style={{ width: `${simProgress.target ? Math.min(100, (simProgress.sent / simProgress.target) * 100) : 0}%` }}
               />
             </div>
           </div>
         </div>
 
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 flex flex-col">
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 sm:p-5 flex flex-col">
           <h3 className="text-sm font-semibold uppercase tracking-wider text-slate-300 mb-3">
             Live Bombardment Telemetry
           </h3>
