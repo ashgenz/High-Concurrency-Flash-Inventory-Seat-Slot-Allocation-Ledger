@@ -1,7 +1,0 @@
-com\flashledger\allocation\AllocationService$PoolState.class
-com\flashledger\allocation\AllocationService.class
-com\flashledger\allocation\FlashLedgerApplication.class
-com\flashledger\allocation\AllocationController.class
-com\flashledger\allocation\AllocationService$HoldRecord.class
-com\flashledger\allocation\AllocationService$IdempotencyEntry.class
-com\flashledger\allocation\AllocationService$ShardState.class
