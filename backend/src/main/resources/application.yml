@@ -1,0 +1,48 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: flash-ledger-allocation
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:h2}
+  jpa:
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc.time_zone: UTC
+
+# ---- Allocation rules (PS-02) ----
+allocation:
+  default-hold-ttl-seconds: 120          # hold lifetime
+  jitter-max-ms: 5000                    # expiresAt = ttl + random(0..5 s)
+  max-retries: 8                         # optimistic-lock retries per request
+  sweep-interval-ms: 10000               # @Scheduled backup expiry sweep
+
+# ---- Security ----
+security:
+  allow-anonymous-booking: true          # true = userId may come from the request body (demo / frontend)
+  jwt:
+    secret: ${JWT_SECRET:change-this-demo-secret-to-a-long-random-string-32+}
+    ttl-minutes: 240
+
+ratelimit:
+  holds-per-second: 20                   # per user / IP on POST /api/v1/allocations/**
+
+app:
+  seed-demo-data: true                   # creates demo events on first start
+  cors:
+    allowed-origins: http://localhost:5173,http://localhost:3000
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: always               # shows database status (UP/DOWN)
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
