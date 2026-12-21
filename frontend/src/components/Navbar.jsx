@@ -19,7 +19,6 @@ const items = [
   { to: '/', label: 'Home', Icon: Home, end: true },
   { to: '/dashboard', label: 'Dashboard', Icon: LayoutDashboard },
   { to: '/coldplay', label: 'Coldplay Tickets', Icon: Ticket },
-  { to: '/airplane', label: 'Airplane Tickets', Icon: Plane },
   { to: '/cinema', label: 'Cinema Tickets', Icon: Film },
 ];
 
