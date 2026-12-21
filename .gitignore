@@ -1,4 +1,7 @@
 
+.vscode/
+frontend/node_modules/
+backend/target/
 .env
 
 # Dependencies

@@ -1,8 +1,0 @@
-spring:
-  datasource:
-    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/flashledger}
-    username: ${SPRING_DATASOURCE_USERNAME:flash_user}
-    password: ${SPRING_DATASOURCE_PASSWORD:flash_pass}
-  flyway:
-    enabled: true
-    locations: classpath:db/migration
