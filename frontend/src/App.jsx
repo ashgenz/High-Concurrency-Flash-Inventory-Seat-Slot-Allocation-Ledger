@@ -6,6 +6,7 @@ import HomePage from './pages/HomePage';
 import DashboardPage from './pages/trafficSimulation&Mgmt.jsx';
 import ColdplayPage from './pages/ColdplayPage';
 import AirplanePage from './pages/AirplanePage';
+import CinemaPage from './pages/CinemaPage';
 
 import LoginPage from './pages/LoginPage';
 import RegisterPage from './pages/RegisterPage';
@@ -33,6 +34,15 @@ export default function App() {
                     element={
                       <ProtectedRoute>
                         <ColdplayPage />
+                      </ProtectedRoute>
+                    }
+                />
+
+                <Route
+                    path="/cinema"
+                    element={
+                      <ProtectedRoute>
+                        <CinemaPage />
                       </ProtectedRoute>
                     }
                 />
