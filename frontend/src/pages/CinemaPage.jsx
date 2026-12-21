@@ -1,29 +1,22 @@
 // Cinema ticket page: 3-column layout from the approved mockup.
 //   Left:   MovieInfo + TicketTypeSelector              (Isha)
 //   Centre: SeatGrid + SeatLegend                       (Aliza)
-//   Right:  HoldTimer + StatusBanner (Aliza) · CheckoutPanel + RefundPolicy (Isha)
+//   Right:  HoldTimer + StatusBanner + Reserve (Aliza) · CheckoutPanel + RefundPolicy (Isha)
 // Owner: Aliza. All logic lives in components/cinema/useCinemaSeats.js.
 import React, { useMemo, useState } from 'react';
-import { POOL_LABEL, SECTIONS, UI } from '../components/cinema/cinemaLayout';
+import { POOL_LABEL, SECTIONS, UI, inr } from '../components/cinema/cinemaLayout';
 import useCinemaSeats from '../components/cinema/useCinemaSeats';
 import SeatGrid from '../components/cinema/SeatGrid';
 import SeatLegend from '../components/cinema/SeatLegend';
 import HoldTimer from '../components/cinema/HoldTimer';
 import StatusBanner from '../components/cinema/StatusBanner';
 
-// ===== ISHA-COMPONENTS-START (Isha's PR replaces ONLY this block) =====
-// import MovieInfo from '../components/cinema/MovieInfo';
-// import TicketTypeSelector from '../components/cinema/TicketTypeSelector';
-// import CheckoutPanel from '../components/cinema/CheckoutPanel';
-// import RefundPolicy from '../components/cinema/RefundPolicy';
-// import { MOVIE } from '../components/cinema/cinemaData';
-import {
-  MOVIE_PLACEHOLDER as MOVIE,
-  MovieInfo,
-  TicketTypeSelector,
-  CheckoutPanel,
-  RefundPolicy,
-} from '../components/cinema/_placeholders';
+// ===== ISHA-COMPONENTS-START =====
+import MovieInfo from '../components/cinema/MovieInfo';
+import TicketTypeSelector from '../components/cinema/TicketTypeSelector';
+import CheckoutPanel from '../components/cinema/CheckoutPanel';
+import RefundPolicy from '../components/cinema/RefundPolicy';
+import { MOVIE_DATA as MOVIE } from '../components/cinema/cinemaData';
 // ===== ISHA-COMPONENTS-END =====
 
 export default function CinemaPage() {
@@ -37,13 +30,26 @@ export default function CinemaPage() {
         name: s.name,
         price: s.price,
         perk: s.perk,
+        description: s.perk,
         available: cinema.counts[s.id]?.available ?? 0,
         total: cinema.counts[s.id]?.total ?? 0,
-      })),
+      })).sort((a, b) => b.price - a.price),
     [cinema.counts]
   );
   const ticketType = types.find((t) => t.id === typeId);
   const holding = cinema.phase !== 'NONE';
+
+  // Isha's CheckoutPanel calls onPay(otp, upiOrCard): 16 digits = demo card, otherwise UPI ID.
+  const payFromCheckout = (otp, upiOrCard = '') => {
+    const v = upiOrCard.replace(/\s/g, '');
+    return cinema.pay(
+      /^\d{16}$/.test(v)
+        ? { method: 'card', cardNumber: v, exp: '12/30', cvv: '123', otp }
+        : { method: 'upi', upiId: upiOrCard, otp }
+    );
+  };
+  // CheckoutPanel already shows GRACE / EXPIRED, so StatusBanner shows only the other edge cases.
+  const banner = cinema.notice && !['GRACE', 'EXPIRED'].includes(cinema.notice.kind) ? cinema.notice : null;
 
   const changeType = (id) => {
     setTypeId(id);
@@ -102,20 +108,36 @@ export default function CinemaPage() {
               busy={cinema.busy}
               onRetry={cinema.retry}
             />
-            <StatusBanner notice={cinema.notice} onPickAgain={cinema.pickAgain} />
+            <StatusBanner notice={banner} onPickAgain={cinema.pickAgain} />
+            {!holding && cinema.holdStatus !== 'CONFIRMED' && (
+              <div className={UI.PANEL}>
+                <div className="mb-1 flex items-center justify-between text-[13px]">
+                  <span className="text-slate-300">
+                    {cinema.selected.length ? cinema.selected.join(', ') : 'No seats selected'}
+                  </span>
+                  <b>{inr(cinema.total)}</b>
+                </div>
+                <button
+                  type="button"
+                  className={`${UI.BTN} ${UI.BTN_PRIMARY} mt-2`}
+                  disabled={!cinema.selected.length || cinema.busy || !cinema.connected}
+                  onClick={cinema.reserve}
+                >
+                  Reserve seats
+                </button>
+                <p className={`${UI.HINT} mt-2`}>
+                  Each Reserve click carries a unique idempotency key. Double clicks never book twice.
+                </p>
+              </div>
+            )}
             <CheckoutPanel
-              movie={MOVIE}
-              ticketType={ticketType}
               seats={cinema.heldOrSelected}
+              ticketType={ticketType?.name}
               total={cinema.total}
-              holdStatus={cinema.holdStatus}
-              secondsLeft={cinema.secondsLeft}
+              holdStatus={cinema.holdStatus === 'PROCESSING' ? 'HELD' : cinema.holdStatus}
               receipt={cinema.receipt}
-              busy={cinema.busy}
-              canReserve={!holding && cinema.selected.length > 0 && cinema.connected}
-              onReserve={cinema.reserve}
-              onPay={cinema.pay}
-              onChangeSeats={cinema.changeSeats}
+              onPay={payFromCheckout}
+              onChangeSeats={cinema.holdStatus === 'EXPIRED' ? cinema.pickAgain : cinema.changeSeats}
             />
             <RefundPolicy showTime={MOVIE.showTime} />
           </div>

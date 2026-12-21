@@ -38,6 +38,7 @@ export default function CheckoutPanel({
   ticketType,
   total = 0,
   holdStatus = "NONE",
+  receipt,
   onPay,
   onChangeSeats,
 }) {
@@ -108,7 +109,7 @@ export default function CheckoutPanel({
   const handleSubmit = (e) => {
     e.preventDefault();
     if (!canPay) return;
-    onPay?.(otp.join(""));
+    onPay?.(otp.join(""), upi.trim());
   };
 
   /* ---------- CONFIRMED ---------- */
@@ -125,7 +126,7 @@ export default function CheckoutPanel({
           </div>
         </div>
         <div className="mt-4">
-          <SummaryRow label="Booking ID" value={DEMO_BOOKING_ID} />
+          <SummaryRow label="Booking ID" value={receipt?.paymentId ?? DEMO_BOOKING_ID} />
           <SummaryRow label="Movie" value={MOVIE_DATA.title} />
           <SummaryRow label="Ticket type" value={ticketLabel} />
           <SummaryRow label="Seats" value={seatsLabel} />
