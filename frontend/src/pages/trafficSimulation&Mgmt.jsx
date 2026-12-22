@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { api, newIdempotencyKey } from '../services/api';
 
 const INITIAL_POOLS = {
   coldplay: {
     id: 'coldplay',
+    slotId: Number(import.meta.env.VITE_COLDPLAY_SLOT_ID || 1),
     label: 'Coldplay VIP Drop',
     route: '/drops/coldplay-vip',
     total: 100,
@@ -19,6 +21,7 @@ const INITIAL_POOLS = {
   },
   cinema: {
     id: 'cinema',
+    slotId: Number(import.meta.env.VITE_CINEMA_SLOT_ID || 2),
     label: 'Cinema IMAX Slot',
     route: '/slots/cinema-imax',
     total: 120,
@@ -97,6 +100,7 @@ export default function TrafficSimulationMgmt() {
   const [botSpikePct, setBotSpikePct] = useState(15);
   const [redisBypass, setRedisBypass] = useState(false);
   const [simMode, setSimMode] = useState('flash-burst');
+  const [ledgerBalance, setLedgerBalance] = useState(null);
 
   const [isRunning, setIsRunning] = useState(false);
   const [simProgress, setSimProgress] = useState({ sent: 0, target: 0, ok201: 0, replay200: 0, conflict409: 0, stuckPay: 0 });
@@ -111,6 +115,53 @@ export default function TrafficSimulationMgmt() {
     const ts = new Date().toLocaleTimeString([], { hour12: true, hour: '2-digit', minute: '2-digit', second: '2-digit' });
     setTelemetry((prev) => [{ id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, ts, type, target, message }, ...prev].slice(0, 80));
   }, []);
+
+  const syncFromBackend = useCallback(async (activeKey = targetPage) => {
+    for (const [key, cfg] of Object.entries(INITIAL_POOLS)) {
+      try {
+        const [slot, shards] = await Promise.all([
+          api.getSlot(cfg.slotId),
+          api.getShards(cfg.slotId).catch(() => []),
+        ]);
+        if (!slot) continue;
+        setPools((prev) => {
+          const cur = prev[key];
+          const mappedShards = Array.isArray(shards) && shards.length
+            ? shards.map((s, idx) => ({
+                shardId: `shard-${s.shardIndex ?? idx}`,
+                range: cur.shards[idx]?.range || 'slot',
+                available: s.available ?? 0,
+                held: s.reserved ?? 0,
+                sold: s.sold ?? 0,
+                version: s.version ?? 0,
+              }))
+            : cur.shards;
+          const total = slot.totalCapacity ?? cur.total;
+          const available = slot.availableCount ?? cur.available;
+          const held = slot.reservedCount ?? cur.held;
+          const sold = slot.soldCount ?? cur.sold;
+          const paymentStuck = Math.max(0, total - (available + held + sold));
+          return {
+            ...prev,
+            [key]: { ...cur, label: slot.title || cur.label, total, available, held, sold, paymentStuck, shards: mappedShards },
+          };
+        });
+      } catch {
+        // Keep local baseline when slot IDs are not seeded yet
+      }
+    }
+
+    const activeSlotId = INITIAL_POOLS[activeKey]?.slotId;
+    if (activeSlotId) {
+      api.getLedgerBalance(activeSlotId).then(setLedgerBalance).catch(() => {});
+    }
+  }, [targetPage]);
+
+  useEffect(() => {
+    syncFromBackend(targetPage);
+    const poll = setInterval(() => syncFromBackend(targetPage), 6000);
+    return () => clearInterval(poll);
+  }, [syncFromBackend, targetPage]);
 
   const health = useMemo(() => {
     const warnings = [...DEFAULT_LOGS.filter((l) => l.level === 'WARN')];
@@ -178,11 +229,13 @@ export default function TrafficSimulationMgmt() {
     }
     setIsRunning(false);
     pushLog('INFO', targetPage, `Simulation ${reason}`);
-  }, [pushLog, targetPage]);
+    syncFromBackend(targetPage);
+  }, [pushLog, targetPage, syncFromBackend]);
 
-  const startSimulation = useCallback(() => {
+  const startSimulation = useCallback(async () => {
     if (timerRef.current) clearInterval(timerRef.current);
 
+    const activePool = stateRef.current.pools[targetPage] || INITIAL_POOLS[targetPage];
     const waveCount = Math.max(1, Math.round(rampSeconds * 2));
     const usersPerTick = Math.max(1, Math.ceil(totalUsers / waveCount));
 
@@ -194,8 +247,34 @@ export default function TrafficSimulationMgmt() {
     pushLog(
       'START',
       targetPage,
-      `Bombarding ${targetPage === 'coldplay' ? 'Coldplay VIP' : 'Cinema IMAX'} with ${totalUsers} users (${concurrentUsers} concurrency, mode=${simMode}, redisBypass=${redisBypass})`
+      `Bombarding ${activePool.label} (slotId=${activePool.slotId}) with ${totalUsers} users (${concurrentUsers} concurrency, mode=${simMode}, redisBypass=${redisBypass})`
     );
+
+    try {
+      const report = await api.runStressBurst({
+        slotId: activePool.slotId,
+        users: Math.min(totalUsers, 200),
+        concurrency: Math.min(concurrentUsers, 64),
+        quantity: holdQty,
+        duplicateRatePct: retryRatePct,
+        idempotencyPrefix: newIdempotencyKey('stress'),
+      });
+      if (report) {
+        setSimProgress((p) => ({
+          ...p,
+          ok201: report.created ?? p.ok201,
+          replay200: report.idempotentReplays ?? p.replay200,
+          conflict409: report.conflicts ?? p.conflict409,
+        }));
+        pushLog(
+          'API',
+          targetPage,
+          `Stress burst: created=${report.created ?? 0}, replays=${report.idempotentReplays ?? 0}, conflicts=${report.conflicts ?? 0}`
+        );
+      }
+    } catch (err) {
+      pushLog('WARN', targetPage, `Stress API fallback to local telemetry: ${err.message}`);
+    }
 
     timerRef.current = setInterval(() => {
       const rem = stateRef.current.remainingUsers;
@@ -275,14 +354,7 @@ export default function TrafficSimulationMgmt() {
 
         return {
           ...prev,
-          [targetPage]: {
-            ...current,
-            available: avail,
-            held,
-            sold,
-            paymentStuck: stuck,
-            shards: nextShards,
-          },
+          [targetPage]: { ...current, available: avail, held, sold, paymentStuck: stuck, shards: nextShards },
         };
       });
 
@@ -341,7 +413,20 @@ export default function TrafficSimulationMgmt() {
     };
   }, []);
 
-  const releaseStuckPayments = (poolKey) => {
+  const releaseStuckPayments = async (poolKey) => {
+    const pool = pools[poolKey];
+    if (!pool) return;
+    try {
+      const holds = await api.activeHolds(false);
+      const matching = (Array.isArray(holds) ? holds : []).filter(
+        (h) => Number(h.slotId) === Number(pool.slotId) && h.status === 'HELD'
+      );
+      await Promise.all(matching.map((h) => api.releaseHold(h.holdId).catch(() => null)));
+      await syncFromBackend(poolKey);
+    } catch {
+      // Fallback to local state release
+    }
+
     setPools((prev) => {
       const p = prev[poolKey];
       if (!p || p.paymentStuck === 0) return prev;
@@ -354,30 +439,36 @@ export default function TrafficSimulationMgmt() {
         [poolKey]: { ...p, available: p.available + recovered, paymentStuck: 0, shards: nextShards },
       };
     });
-    pushLog('RECOVER', poolKey, 'Released stuck payments back to available pool');
+    pushLog('RECOVER', poolKey, 'Released stuck payments / holds');
   };
 
-  const resetAll = () => {
+  const resetAll = async () => {
     if (timerRef.current) clearInterval(timerRef.current);
     setIsRunning(false);
     setPools(INITIAL_POOLS);
     setComponents(INITIAL_COMPONENTS);
     setSimProgress({ sent: 0, target: 0, ok201: 0, replay200: 0, conflict409: 0, stuckPay: 0 });
-    pushLog('RESET', 'system', 'Restored Coldplay & Cinema pools and component baselines');
+    await syncFromBackend(targetPage);
+    pushLog('RESET', 'system', 'Synced pools with backend and reset telemetry baselines');
   };
 
   const statusStyle = STATUS_STYLES[health.severity];
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 p-3 sm:p-5 md:p-6 space-y-5 overflow-x-hidden">
-      {/* 1. TITLE BEFORE BOTH BOXES + STATUS LOG BOX & METRICS BOX */}
       <section className="space-y-3.5">
-        <h1 className="text-lg sm:text-2xl font-bold tracking-tight">
-          Traffic Simulation &amp; Bottleneck Management
-        </h1>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h1 className="text-lg sm:text-2xl font-bold tracking-tight">
+            Traffic Simulation &amp; Bottleneck Management
+          </h1>
+          {ledgerBalance && (
+            <span className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1 text-xs font-mono text-cyan-300">
+              Ledger: {ledgerBalance.balanced ? 'BALANCED' : 'CHECK'} • Net ₹{ledgerBalance.netAmount ?? 0}
+            </span>
+          )}
+        </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {/* Status Box with Yellow/Red Logs */}
           <div className={`rounded-2xl border p-4 space-y-3 ${statusStyle.box}`}>
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold border ${statusStyle.badge}`}>
@@ -391,20 +482,14 @@ export default function TrafficSimulationMgmt() {
 
             <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1 font-mono text-xs">
               {health.problems.map((item) => (
-                <div
-                  key={item.id}
-                  className="rounded-lg border border-rose-500/45 bg-rose-950/55 px-2.5 py-1.5 text-rose-200 flex items-start gap-2"
-                >
+                <div key={item.id} className="rounded-lg border border-rose-500/45 bg-rose-950/55 px-2.5 py-1.5 text-rose-200 flex items-start gap-2">
                   <span className="shrink-0 font-bold text-rose-300">[ERR]</span>
                   <span className="text-rose-300/80 shrink-0">{item.source}:</span>
                   <span className="break-words">{item.message}</span>
                 </div>
               ))}
               {health.warnings.map((item) => (
-                <div
-                  key={item.id}
-                  className="rounded-lg border border-amber-500/45 bg-amber-950/50 px-2.5 py-1.5 text-amber-200 flex items-start gap-2"
-                >
+                <div key={item.id} className="rounded-lg border border-amber-500/45 bg-amber-950/50 px-2.5 py-1.5 text-amber-200 flex items-start gap-2">
                   <span className="shrink-0 font-bold text-amber-300">[WARN]</span>
                   <span className="text-amber-300/80 shrink-0">{item.source}:</span>
                   <span className="break-words">{item.message}</span>
@@ -413,7 +498,6 @@ export default function TrafficSimulationMgmt() {
             </div>
           </div>
 
-          {/* Metrics Box (raw numbers, no %) */}
           <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 grid grid-cols-3 gap-2.5 sm:gap-3 text-center content-center">
             <div className="rounded-xl bg-slate-950/80 border border-slate-800 px-2 sm:px-3 py-3">
               <div className="text-[10px] sm:text-[11px] text-slate-400">Hold Load</div>
@@ -431,7 +515,6 @@ export default function TrafficSimulationMgmt() {
         </div>
       </section>
 
-      {/* 2. COLDPLAY & CINEMA TICKET INVENTORY STATES */}
       <section className="grid grid-cols-1 xl:grid-cols-2 gap-4">
         {Object.values(pools).map((pool) => {
           const valid = computePoolInvariantValid(pool);
@@ -447,7 +530,7 @@ export default function TrafficSimulationMgmt() {
                     </span>
                   </div>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Invariant: {valid ? 'VALID' : 'INVALID'} • Hold+Stuck Share: {holdShare}%
+                    Slot #{pool.slotId} • Invariant: {valid ? 'VALID' : 'INVALID'} • Hold+Stuck Share: {holdShare}%
                   </p>
                 </div>
                 <button
@@ -497,7 +580,6 @@ export default function TrafficSimulationMgmt() {
         })}
       </section>
 
-      {/* 3. COMPONENT BOTTLENECKS */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <div>
@@ -511,7 +593,6 @@ export default function TrafficSimulationMgmt() {
           </div>
         </div>
 
-        {/* Mobile cards */}
         <div className="grid grid-cols-1 gap-2.5 md:hidden">
           {components.map((c) => {
             const isBad = c.saturation >= 90 || c.errorRate >= 3.5;
@@ -542,7 +623,6 @@ export default function TrafficSimulationMgmt() {
           })}
         </div>
 
-        {/* Desktop table */}
         <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left text-sm border-collapse">
             <thead>
@@ -593,14 +673,13 @@ export default function TrafficSimulationMgmt() {
         </div>
       </section>
 
-      {/* 4. CUSTOMIZABLE TRAFFIC BOMBARDMENT / SIMULATION SECTION */}
       <section className="grid grid-cols-1 xl:grid-cols-3 gap-4">
         <div className="xl:col-span-2 rounded-2xl border border-slate-800 bg-slate-900/70 p-4 sm:p-5 space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="text-base sm:text-lg font-semibold">Traffic Bombardment Simulator</h2>
               <p className="text-xs text-slate-400">
-                Choose target drop page, customize virtual users, concurrency, retries, and payment stall pressure
+                Calls <code>POST /api/v1/stress/burst</code> and overlays live telemetry
               </p>
             </div>
             <div className="flex items-center gap-2 flex-wrap">
