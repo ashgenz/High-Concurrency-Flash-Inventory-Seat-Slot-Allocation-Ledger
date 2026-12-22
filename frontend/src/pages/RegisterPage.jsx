@@ -4,6 +4,8 @@ import { User, Mail, Lock, Eye, EyeOff, Zap, ArrowRight } from 'lucide-react';
 import { api, setAuthSession } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 
+import { registerUser } from '../services/authApi';
+
 export default function RegisterPage() {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
