@@ -1,22 +1,30 @@
+
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+
 import {
-    User, Mail, Lock, Eye, EyeOff, Zap, ArrowRight
+    User as UserIcon,
+    Mail as MailIcon,
+    Lock as LockIcon,
+    Eye as EyeIcon,
+    EyeOff as EyeOffIcon,
+    Zap as ZapIcon,
+    ArrowRight as ArrowRightIcon,
+    Phone as PhoneIcon
 } from 'lucide-react';
 
 import { registerUser } from '../services/authApi';
-import {
-    User, Mail, Lock, Eye, EyeOff, Zap, ArrowRight, Phone
-} from 'lucide-react';
 
 export default function RegisterPage() {
     const [name, setName] = useState('');
-    const [phone, setPhone] = useState('');
     const [email, setEmail] = useState('');
+    const [phone, setPhone] = useState('');
     const [password, setPassword] = useState('');
     const [confirmPassword, setConfirmPassword] = useState('');
+
     const [showPassword, setShowPassword] = useState(false);
     const [showConfirm, setShowConfirm] = useState(false);
+
     const [error, setError] = useState('');
     const [loading, setLoading] = useState(false);
 
@@ -33,6 +41,11 @@ export default function RegisterPage() {
         e.preventDefault();
         setError('');
 
+        if (!/^[6-9]\d{9}$/.test(phone)) {
+            setError('Please enter a valid 10-digit Indian mobile number.');
+            return;
+        }
+
         if (password.length < 6) {
             setError('Password must be at least 6 characters long.');
             return;
@@ -46,7 +59,7 @@ export default function RegisterPage() {
         try {
             setLoading(true);
 
-            const data = await registerUser({
+            await registerUser({
                 name: name.trim(),
                 email: email.trim(),
                 phone: phone,
@@ -69,9 +82,10 @@ export default function RegisterPage() {
         <div className="min-h-[85vh] flex items-center justify-center px-4 py-10">
             <div className="w-full max-w-md">
 
+                {/* Header */}
                 <div className="text-center mb-7">
                     <div className="inline-flex items-center justify-center h-14 w-14 rounded-2xl bg-indigo-600 shadow-lg shadow-indigo-600/30 mb-4">
-                        <Zap className="text-white h-7 w-7" />
+                        <ZapIcon className="text-white h-7 w-7" />
                     </div>
 
                     <h1 className="text-3xl font-bold text-white">
@@ -98,7 +112,7 @@ export default function RegisterPage() {
                             </label>
 
                             <div className="relative">
-                                <User className="absolute left-3 top-3.5 h-5 w-5 text-slate-500" />
+                                <UserIcon className="absolute left-3 top-3.5 h-5 w-5 text-slate-500" />
 
                                 <input
                                     type="text"
@@ -118,7 +132,7 @@ export default function RegisterPage() {
                             </label>
 
                             <div className="relative">
-                                <Mail className="absolute left-3 top-3.5 h-5 w-5 text-slate-500" />
+                                <MailIcon className="absolute left-3 top-3.5 h-5 w-5 text-slate-500" />
 
                                 <input
                                     type="email"
@@ -138,14 +152,18 @@ export default function RegisterPage() {
                             </label>
 
                             <div className="relative">
-                                <Phone className="absolute left-3 top-3.5 h-5 w-5 text-slate-500" />
+                                <PhoneIcon className="absolute left-3 top-3.5 h-5 w-5 text-slate-500" />
 
                                 <input
                                     type="tel"
                                     placeholder="Enter 10-digit mobile number"
                                     value={phone}
                                     onChange={e =>
-                                        setPhone(e.target.value.replace(/\D/g, '').slice(0, 10))
+                                        setPhone(
+                                            e.target.value
+                                                .replace(/\D/g, '')
+                                                .slice(0, 10)
+                                        )
                                     }
                                     pattern="[6-9][0-9]{9}"
                                     title="Enter a valid 10-digit Indian mobile number"
@@ -162,7 +180,7 @@ export default function RegisterPage() {
                             </label>
 
                             <div className="relative">
-                                <Lock className="absolute left-3 top-3.5 h-5 w-5 text-slate-500" />
+                                <LockIcon className="absolute left-3 top-3.5 h-5 w-5 text-slate-500" />
 
                                 <input
                                     type={showPassword ? 'text' : 'password'}
@@ -178,7 +196,10 @@ export default function RegisterPage() {
                                     onClick={() => setShowPassword(!showPassword)}
                                     className="absolute right-3 top-3.5 text-slate-400 hover:text-white"
                                 >
-                                    {showPassword ? <EyeOff size={20} /> : <Eye size={20} />}
+                                    {showPassword
+                                        ? <EyeOffIcon size={20} />
+                                        : <EyeIcon size={20} />
+                                    }
                                 </button>
                             </div>
 
@@ -202,9 +223,13 @@ export default function RegisterPage() {
 
                             <p className="text-xs text-slate-500 mt-1">
                                 Password strength: {
-                                strength === 0 ? 'Not entered' :
-                                    strength <= 2 ? 'Weak' :
-                                        strength === 3 ? 'Good' : 'Strong'
+                                strength === 0
+                                    ? 'Not entered'
+                                    : strength <= 2
+                                        ? 'Weak'
+                                        : strength === 3
+                                            ? 'Good'
+                                            : 'Strong'
                             }
                             </p>
                         </div>
@@ -216,7 +241,7 @@ export default function RegisterPage() {
                             </label>
 
                             <div className="relative">
-                                <Lock className="absolute left-3 top-3.5 h-5 w-5 text-slate-500" />
+                                <LockIcon className="absolute left-3 top-3.5 h-5 w-5 text-slate-500" />
 
                                 <input
                                     type={showConfirm ? 'text' : 'password'}
@@ -232,7 +257,10 @@ export default function RegisterPage() {
                                     onClick={() => setShowConfirm(!showConfirm)}
                                     className="absolute right-3 top-3.5 text-slate-400 hover:text-white"
                                 >
-                                    {showConfirm ? <EyeOff size={20} /> : <Eye size={20} />}
+                                    {showConfirm
+                                        ? <EyeOffIcon size={20} />
+                                        : <EyeIcon size={20} />
+                                    }
                                 </button>
                             </div>
                         </div>
@@ -255,7 +283,7 @@ export default function RegisterPage() {
                                 : 'Create My Account'
                             }
 
-                            {!loading && <ArrowRight size={19} />}
+                            {!loading && <ArrowRightIcon size={19} />}
                         </button>
 
                     </form>
