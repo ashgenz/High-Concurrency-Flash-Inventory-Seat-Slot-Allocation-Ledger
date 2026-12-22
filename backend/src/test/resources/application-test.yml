@@ -23,3 +23,7 @@ ratelimit:
 
 app:
   seed-demo-data: false
+
+otp:
+  demo-mode: true
+  require-challenge: false

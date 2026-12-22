@@ -89,11 +89,11 @@ class WebhookAfterExpiryTest extends IntegrationTestBase {
         SlotResponse slot = data.quantitySlot(5, 1);
         HoldResponse hold = data.hold(slot.id(), TestDataFactory.newUser(), 1);
 
-        PaymentResponse failed = payments.pay(new PaymentRequest(hold.holdId(), "UPI", "demo@upi", null, "000000", null), null);
+        PaymentResponse failed = payments.pay(new PaymentRequest(hold.holdId(), "UPI", "demo@upi", null, "000000", null, null), null);
         assertThat(failed.status()).isEqualTo("FAILED");
         assertThat(inventory.balance(slot.id()).held()).isEqualTo(1);
 
-        PaymentResponse ok = payments.pay(new PaymentRequest(hold.holdId(), "UPI", "demo@upi", null, "123456", null), null);
+        PaymentResponse ok = payments.pay(new PaymentRequest(hold.holdId(), "UPI", "demo@upi", null, "123456", null, null), null);
         assertThat(ok.status()).isEqualTo("SUCCESS");
         assertThat(ok.bookingId()).startsWith("BK-");
     }

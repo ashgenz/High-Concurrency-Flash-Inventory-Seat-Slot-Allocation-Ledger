@@ -18,13 +18,15 @@ import com.ledger.allocation.repository.BookingConfirmationRepository;
 import com.ledger.allocation.repository.PaymentRepository;
 import com.ledger.allocation.repository.RefundRepository;
 import com.ledger.allocation.repository.ReservationHoldRepository;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * Demo payment gateway + booking. No real money moves.
- * Test values: OTP 123456 passes; card 4000000000000002 is declined; UPI IDs starting with "fail" fail.
+ * OTP comes from OtpService (otpChallengeId) or, in legacy demo mode, the fixed code 123456.
+ * Card 4000000000000002 is declined; UPI IDs starting with "fail" fail.
  * A payment that succeeds after the hold expired becomes LATE_CONFLICT with a refund.
  */
 @Service
@@ -40,11 +42,14 @@ public class PaymentService {
     private final AllocationService allocation;
     private final InventoryService inventory;
     private final LedgerService ledger;
+    private final OtpService otpService;
     private final ClockProvider clock;
+    private final boolean requireOtpChallenge;
 
     public PaymentService(PaymentRepository payments, RefundRepository refunds, BookingConfirmationRepository bookings,
                           ReservationHoldRepository holds, AllocationService allocation, InventoryService inventory,
-                          LedgerService ledger, ClockProvider clock) {
+                          LedgerService ledger, OtpService otpService, ClockProvider clock,
+                          @Value("${otp.require-challenge:false}") boolean requireOtpChallenge) {
         this.payments = payments;
         this.refunds = refunds;
         this.bookings = bookings;
@@ -52,7 +57,9 @@ public class PaymentService {
         this.allocation = allocation;
         this.inventory = inventory;
         this.ledger = ledger;
+        this.otpService = otpService;
         this.clock = clock;
+        this.requireOtpChallenge = requireOtpChallenge;
     }
 
     public PaymentResponse pay(PaymentRequest request, String userId) {
@@ -66,7 +73,9 @@ public class PaymentService {
             return new PaymentResponse(b.getPaymentId(), null, PaymentStatus.SUCCESS.name(), b.getBookingRef(), null, b.getAmount());
         }
 
-        GatewayResult result = charge(request);
+        validatePaymentDetails(request);
+        boolean otpOk = checkOtp(request, hold, userId);
+        GatewayResult result = otpOk ? charge(request) : new GatewayResult(false, "Wrong OTP", last4(request));
         Payment payment = new Payment();
         payment.setHoldId(hold.getId());
         payment.setUserId(hold.getUserId());
@@ -131,32 +140,58 @@ public class PaymentService {
 
     // ------------------------------------------------------------------ demo gateway
 
-    private GatewayResult charge(PaymentRequest r) {
+    /** Rejects malformed card / UPI details before anything is recorded (400). */
+    private static void validatePaymentDetails(PaymentRequest r) {
         if ("CARD".equals(r.method())) {
             String digits = r.cardNumber() == null ? "" : r.cardNumber().replaceAll("\\s", "");
             if (!digits.matches("\\d{16}")) {
                 throw new BadRequestException("INVALID_CARD", "Enter a 16-digit card number");
             }
-            String last4 = digits.substring(12);
-            if (!DEMO_OTP.equals(r.otp())) {
-                return new GatewayResult(false, "Wrong OTP", last4);
+        } else {
+            String upi = r.upiId() == null ? "" : r.upiId().trim();
+            if (!upi.matches("[\\w.-]+@[\\w]+")) {
+                throw new BadRequestException("INVALID_UPI", "Enter a valid UPI ID, e.g. name@upi");
             }
+        }
+    }
+
+    /**
+     * OTP step. With otpChallengeId: the OTP service verifies and consumes it (single use);
+     * errors such as OTP_INVALID / OTP_EXPIRED / OTP_LOCKED are returned to the client.
+     * Without it: legacy demo OTP 123456, unless otp.require-challenge=true.
+     */
+    private boolean checkOtp(PaymentRequest r, ReservationHold hold, String userId) {
+        if (r.otpChallengeId() != null) {
+            otpService.verifyAndConsume(r.otpChallengeId(), r.otp(), hold.getId(), userId);
+            return true;
+        }
+        if (requireOtpChallenge) {
+            throw new BadRequestException("OTP_CHALLENGE_REQUIRED", "Request an OTP first (POST /api/v1/otp/send)");
+        }
+        return DEMO_OTP.equals(r.otp());
+    }
+
+    /** Demo gateway decision after the OTP passed. */
+    private GatewayResult charge(PaymentRequest r) {
+        if ("CARD".equals(r.method())) {
+            String digits = r.cardNumber().replaceAll("\\s", "");
             if (DECLINE_CARD.equals(digits)) {
-                return new GatewayResult(false, "Card declined by the bank", last4);
+                return new GatewayResult(false, "Card declined by the bank", last4(r));
             }
-            return new GatewayResult(true, null, last4);
+            return new GatewayResult(true, null, last4(r));
         }
-        String upi = r.upiId() == null ? "" : r.upiId().trim();
-        if (!upi.matches("[\\w.-]+@[\\w]+")) {
-            throw new BadRequestException("INVALID_UPI", "Enter a valid UPI ID, e.g. name@upi");
-        }
-        if (!DEMO_OTP.equals(r.otp())) {
-            return new GatewayResult(false, "Wrong OTP", null);
-        }
-        if (upi.toLowerCase().startsWith("fail")) {
+        if (r.upiId().trim().toLowerCase().startsWith("fail")) {
             return new GatewayResult(false, "UPI payment failed", null);
         }
         return new GatewayResult(true, null, null);
+    }
+
+    private static String last4(PaymentRequest r) {
+        if (!"CARD".equals(r.method()) || r.cardNumber() == null) {
+            return null;
+        }
+        String digits = r.cardNumber().replaceAll("\\s", "");
+        return digits.length() >= 4 ? digits.substring(digits.length() - 4) : null;
     }
 
     private static PaymentResponse toResponse(Payment p, String bookingId) {

@@ -26,6 +26,19 @@ security:
     secret: ${JWT_SECRET:change-this-demo-secret-to-a-long-random-string-32+}
     ttl-minutes: 240
 
+# ---- OTP (payment step) ----
+otp:
+  length: 6
+  ttl-seconds: 180                       # code valid for 3 minutes
+  max-attempts: 5                        # then LOCKED
+  resend-cooldown-seconds: 30
+  max-resends: 3
+  max-sends-per-window: 5                # per user ...
+  window-minutes: 10                     # ... per 10 minutes
+  demo-mode: true                        # true = response includes devCode + code in server log
+  require-challenge: false               # true = payments must use an OTP from /api/v1/otp/send
+  secret: ${OTP_SECRET:change-this-otp-pepper-secret}
+
 ratelimit:
   holds-per-second: 20                   # per user / IP on POST /api/v1/allocations/**
 
