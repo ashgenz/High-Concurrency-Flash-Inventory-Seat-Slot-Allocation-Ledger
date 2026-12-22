@@ -1,9 +1,9 @@
 # PostgreSQL profile: run with SPRING_PROFILES_ACTIVE=postgres
 spring:
   datasource:
-    url: ${DB_URL:jdbc:postgresql://${PGHOST:localhost}:${PGPORT:5432}/${PGDATABASE:flashledger}?sslmode=require}
-    username: ${DB_USERNAME:${PGUSER:flash_user}}
-    password: ${DB_PASSWORD:${PGPASSWORD:flash_pass}}
+    url: jdbc:postgresql://postgres.railway.internal:5432/railway?sslmode=require
+    username: ${{Postgres.PGUSER}}
+    password: ${{Postgres.PGPASSWORD}}
     hikari:
       maximum-pool-size: 10
       minimum-idle: 2
