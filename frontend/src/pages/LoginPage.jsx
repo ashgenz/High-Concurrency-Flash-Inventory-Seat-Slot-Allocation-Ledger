@@ -1,9 +1,11 @@
+
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
-    Mail, Lock, Eye, EyeOff, Zap, ArrowRight, User
+    Mail, Lock, Eye, EyeOff, Zap, ArrowRight
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { loginUser } from '../services/authApi';
 
 export default function LoginPage() {
     const [email, setEmail] = useState('');
@@ -16,33 +18,36 @@ export default function LoginPage() {
     const { login } = useAuth();
     const navigate = useNavigate();
 
-    const handleSubmit = (e) => {
+    const handleSubmit = async (e) => {
         e.preventDefault();
         setError('');
         setLoading(true);
 
-        const users = JSON.parse(
-            localStorage.getItem('registeredUsers') || '[]'
-        );
+        try {
+            const data = await loginUser({
+                email: email.trim(),
+                password
+            });
 
-        const existingUser = users.find(
-            user =>
-                user.email.toLowerCase() === email.trim().toLowerCase() &&
-                user.password === password
-        );
+            // Supports a flat response or a response containing user details.
+            const userData = data.user || data;
 
-        if (!existingUser) {
-            setError('Invalid email or password. Please try again.');
+            login({
+                name: userData.name,
+                email: userData.email || email.trim(),
+                role: userData.role,
+                token: data.token || data.accessToken || userData.token
+            });
+
+            navigate('/coldplay');
+
+        } catch (err) {
+            setError(
+                err.message || 'Invalid email or password. Please try again.'
+            );
+        } finally {
             setLoading(false);
-            return;
         }
-
-        login({
-            name: existingUser.name,
-            email: existingUser.email
-        });
-
-        navigate('/coldplay');
     };
 
     return (
@@ -53,9 +58,11 @@ export default function LoginPage() {
                     <div className="inline-flex items-center justify-center h-14 w-14 rounded-2xl bg-indigo-600 shadow-lg shadow-indigo-600/30 mb-4">
                         <Zap className="text-white h-7 w-7" />
                     </div>
+
                     <h1 className="text-3xl font-bold text-white">
                         Welcome Back!
                     </h1>
+
                     <p className="text-slate-400 mt-2">
                         Login to continue your FlashLedger journey.
                     </p>
@@ -73,8 +80,10 @@ export default function LoginPage() {
                             <label className="block text-sm text-slate-300 mb-2">
                                 Email Address
                             </label>
+
                             <div className="relative">
                                 <Mail className="absolute left-3 top-3.5 h-5 w-5 text-slate-500" />
+
                                 <input
                                     type="email"
                                     placeholder="you@example.com"
@@ -90,8 +99,10 @@ export default function LoginPage() {
                             <label className="block text-sm text-slate-300 mb-2">
                                 Password
                             </label>
+
                             <div className="relative">
                                 <Lock className="absolute left-3 top-3.5 h-5 w-5 text-slate-500" />
+
                                 <input
                                     type={showPassword ? 'text' : 'password'}
                                     placeholder="Enter your password"
@@ -100,12 +111,16 @@ export default function LoginPage() {
                                     required
                                     className="w-full bg-slate-800 border border-slate-700 rounded-xl py-3 pl-11 pr-12 text-white outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition"
                                 />
+
                                 <button
                                     type="button"
                                     onClick={() => setShowPassword(!showPassword)}
                                     className="absolute right-3 top-3.5 text-slate-400 hover:text-white"
                                 >
-                                    {showPassword ? <EyeOff size={20} /> : <Eye size={20} />}
+                                    {showPassword
+                                        ? <EyeOff size={20} />
+                                        : <Eye size={20} />
+                                    }
                                 </button>
                             </div>
                         </div>
@@ -120,9 +135,10 @@ export default function LoginPage() {
                                 />
                                 Remember me
                             </label>
+
                             <span className="text-indigo-400 text-xs">
-                Secure Login
-              </span>
+                                Secure Login
+                            </span>
                         </div>
 
                         {error && (

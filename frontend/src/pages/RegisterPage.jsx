@@ -1,9 +1,10 @@
-
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
     User, Mail, Lock, Eye, EyeOff, Zap, ArrowRight
 } from 'lucide-react';
+
+import { registerUser } from '../services/authApi';
 
 export default function RegisterPage() {
     const [name, setName] = useState('');
@@ -13,6 +14,7 @@ export default function RegisterPage() {
     const [showPassword, setShowPassword] = useState(false);
     const [showConfirm, setShowConfirm] = useState(false);
     const [error, setError] = useState('');
+    const [loading, setLoading] = useState(false);
 
     const navigate = useNavigate();
 
@@ -23,12 +25,12 @@ export default function RegisterPage() {
         /[^A-Za-z0-9]/.test(password)
     ].filter(Boolean).length;
 
-    const handleSubmit = (e) => {
+    const handleSubmit = async (e) => {
         e.preventDefault();
         setError('');
 
-        if (password.length < 8) {
-            setError('Password must contain at least 8 characters.');
+        if (password.length < 6) {
+            setError('Password must be at least 6 characters long.');
             return;
         }
 
@@ -37,29 +39,25 @@ export default function RegisterPage() {
             return;
         }
 
-        const users = JSON.parse(
-            localStorage.getItem('registeredUsers') || '[]'
-        );
+        try {
+            setLoading(true);
 
-        const alreadyRegistered = users.some(
-            user => user.email.toLowerCase() === email.trim().toLowerCase()
-        );
+            const data = await registerUser({
+                name: name.trim(),
+                email: email.trim(),
+                password: password
+            });
 
-        if (alreadyRegistered) {
-            setError('This email is already registered!');
-            return;
+            alert('Account created successfully! Please login.');
+            navigate('/login');
+
+        } catch (err) {
+            setError(
+                err.message || 'Registration failed. Please try again.'
+            );
+        } finally {
+            setLoading(false);
         }
-
-        users.push({
-            name: name.trim(),
-            email: email.trim(),
-            password
-        });
-
-        localStorage.setItem('registeredUsers', JSON.stringify(users));
-
-        alert('Account created successfully! Please login.');
-        navigate('/login');
     };
 
     return (
@@ -70,9 +68,11 @@ export default function RegisterPage() {
                     <div className="inline-flex items-center justify-center h-14 w-14 rounded-2xl bg-indigo-600 shadow-lg shadow-indigo-600/30 mb-4">
                         <Zap className="text-white h-7 w-7" />
                     </div>
+
                     <h1 className="text-3xl font-bold text-white">
                         Create Account
                     </h1>
+
                     <p className="text-slate-400 mt-2">
                         Join FlashLedger and start booking.
                     </p>
@@ -86,12 +86,15 @@ export default function RegisterPage() {
 
                     <form onSubmit={handleSubmit} className="space-y-4">
 
+                        {/* Full Name */}
                         <div>
                             <label className="block text-sm text-slate-300 mb-2">
                                 Full Name
                             </label>
+
                             <div className="relative">
                                 <User className="absolute left-3 top-3.5 h-5 w-5 text-slate-500" />
+
                                 <input
                                     type="text"
                                     placeholder="Enter your full name"
@@ -103,12 +106,15 @@ export default function RegisterPage() {
                             </div>
                         </div>
 
+                        {/* Email */}
                         <div>
                             <label className="block text-sm text-slate-300 mb-2">
                                 Email Address
                             </label>
+
                             <div className="relative">
                                 <Mail className="absolute left-3 top-3.5 h-5 w-5 text-slate-500" />
+
                                 <input
                                     type="email"
                                     placeholder="you@example.com"
@@ -120,12 +126,15 @@ export default function RegisterPage() {
                             </div>
                         </div>
 
+                        {/* Password */}
                         <div>
                             <label className="block text-sm text-slate-300 mb-2">
                                 Password
                             </label>
+
                             <div className="relative">
                                 <Lock className="absolute left-3 top-3.5 h-5 w-5 text-slate-500" />
+
                                 <input
                                     type={showPassword ? 'text' : 'password'}
                                     placeholder="Create a strong password"
@@ -134,6 +143,7 @@ export default function RegisterPage() {
                                     required
                                     className="w-full bg-slate-800 border border-slate-700 rounded-xl py-3 pl-11 pr-12 text-white outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition"
                                 />
+
                                 <button
                                     type="button"
                                     onClick={() => setShowPassword(!showPassword)}
@@ -143,6 +153,7 @@ export default function RegisterPage() {
                                 </button>
                             </div>
 
+                            {/* Password Strength */}
                             <div className="flex gap-1 mt-2">
                                 {[1, 2, 3, 4].map(level => (
                                     <div
@@ -159,6 +170,7 @@ export default function RegisterPage() {
                                     />
                                 ))}
                             </div>
+
                             <p className="text-xs text-slate-500 mt-1">
                                 Password strength: {
                                 strength === 0 ? 'Not entered' :
@@ -168,12 +180,15 @@ export default function RegisterPage() {
                             </p>
                         </div>
 
+                        {/* Confirm Password */}
                         <div>
                             <label className="block text-sm text-slate-300 mb-2">
                                 Confirm Password
                             </label>
+
                             <div className="relative">
                                 <Lock className="absolute left-3 top-3.5 h-5 w-5 text-slate-500" />
+
                                 <input
                                     type={showConfirm ? 'text' : 'password'}
                                     placeholder="Re-enter your password"
@@ -182,6 +197,7 @@ export default function RegisterPage() {
                                     required
                                     className="w-full bg-slate-800 border border-slate-700 rounded-xl py-3 pl-11 pr-12 text-white outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition"
                                 />
+
                                 <button
                                     type="button"
                                     onClick={() => setShowConfirm(!showConfirm)}
@@ -192,23 +208,32 @@ export default function RegisterPage() {
                             </div>
                         </div>
 
+                        {/* Error Message */}
                         {error && (
                             <p className="text-red-400 text-sm bg-red-500/10 border border-red-500/20 rounded-lg p-3">
                                 {error}
                             </p>
                         )}
 
+                        {/* Submit Button */}
                         <button
                             type="submit"
-                            className="w-full flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold py-3 rounded-xl transition-all duration-200 hover:shadow-lg hover:shadow-indigo-600/30"
+                            disabled={loading}
+                            className="w-full flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-semibold py-3 rounded-xl transition-all duration-200 hover:shadow-lg hover:shadow-indigo-600/30"
                         >
-                            Create My Account <ArrowRight size={19} />
+                            {loading
+                                ? 'Creating Account...'
+                                : 'Create My Account'
+                            }
+
+                            {!loading && <ArrowRight size={19} />}
                         </button>
 
                     </form>
 
                     <div className="mt-6 text-center text-sm text-slate-400">
                         Already have an account?{' '}
+
                         <Link
                             to="/login"
                             className="text-indigo-400 font-semibold hover:text-indigo-300"
@@ -216,8 +241,8 @@ export default function RegisterPage() {
                             Login
                         </Link>
                     </div>
-                </div>
 
+                </div>
             </div>
         </div>
     );
