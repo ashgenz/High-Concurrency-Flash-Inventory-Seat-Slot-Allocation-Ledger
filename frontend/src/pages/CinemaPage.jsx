@@ -1,54 +1,149 @@
-// Cinema ticket page: 3-column layout from the approved mockup.
-//   Left:   MovieInfo + TicketTypeSelector              (Isha)
-//   Centre: SeatGrid + SeatLegend                       (Aliza)
-//   Right:  HoldTimer + StatusBanner + Reserve (Aliza) · CheckoutPanel + RefundPolicy (Isha)
-// Owner: Aliza. All logic lives in components/cinema/useCinemaSeats.js.
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { POOL_LABEL, SECTIONS, UI, inr } from '../components/cinema/cinemaLayout';
 import useCinemaSeats from '../components/cinema/useCinemaSeats';
 import SeatGrid from '../components/cinema/SeatGrid';
 import SeatLegend from '../components/cinema/SeatLegend';
 import HoldTimer from '../components/cinema/HoldTimer';
 import StatusBanner from '../components/cinema/StatusBanner';
-
-// ===== ISHA-COMPONENTS-START =====
 import MovieInfo from '../components/cinema/MovieInfo';
 import TicketTypeSelector from '../components/cinema/TicketTypeSelector';
 import CheckoutPanel from '../components/cinema/CheckoutPanel';
 import RefundPolicy from '../components/cinema/RefundPolicy';
 import { MOVIE_DATA as MOVIE } from '../components/cinema/cinemaData';
-// ===== ISHA-COMPONENTS-END =====
+import { api, newIdempotencyKey } from '../services/api';
+
+const CINEMA_SLOT_ID = Number(import.meta.env.VITE_CINEMA_SLOT_ID || 2);
 
 export default function CinemaPage() {
   const cinema = useCinemaSeats();
-  const [typeId, setTypeId] = useState('GLD'); // Gold by default
+  const [typeId, setTypeId] = useState('GLD');
+  const [backendSeats, setBackendSeats] = useState([]);
+  const [backendShards, setBackendShards] = useState([]);
+  const [activeHold, setActiveHold] = useState(null);
+  const [apiBusy, setApiBusy] = useState(false);
+  const [toast, setToast] = useState('');
+
+  const holdKeyRef = useRef(newIdempotencyKey('hold'));
+  const payKeyRef = useRef(newIdempotencyKey('pay'));
+
+  const notify = (msg) => {
+    setToast(msg);
+    setTimeout(() => setToast((t) => (t === msg ? '' : t)), 3500);
+  };
+
+  const syncBackendState = async () => {
+    try {
+      const [seats, shards] = await Promise.all([
+        api.getSeats(CINEMA_SLOT_ID),
+        api.getShards(CINEMA_SLOT_ID),
+      ]);
+      setBackendSeats(Array.isArray(seats) ? seats : []);
+      setBackendShards(Array.isArray(shards) ? shards : []);
+    } catch {
+      // Keep hook state if backend slot is not seeded yet
+    }
+  };
+
+  useEffect(() => {
+    syncBackendState();
+  }, []);
 
   const types = useMemo(
     () =>
-      SECTIONS.map((s) => ({
-        id: s.id,
-        name: s.name,
-        price: s.price,
-        perk: s.perk,
-        description: s.perk,
-        available: cinema.counts[s.id]?.available ?? 0,
-        total: cinema.counts[s.id]?.total ?? 0,
-      })).sort((a, b) => b.price - a.price),
-    [cinema.counts]
+      SECTIONS.map((s) => {
+        const matchingSeats = backendSeats.filter((seat) => seat.section === s.id);
+        const availFromApi = matchingSeats.filter((seat) => seat.status === 'AVAILABLE').length;
+        return {
+          id: s.id,
+          name: s.name,
+          price: s.price,
+          perk: s.perk,
+          description: s.perk,
+          available: matchingSeats.length ? availFromApi : (cinema.counts[s.id]?.available ?? 0),
+          total: matchingSeats.length ? matchingSeats.length : (cinema.counts[s.id]?.total ?? 0),
+        };
+      }).sort((a, b) => b.price - a.price),
+    [backendSeats, cinema.counts]
   );
-  const ticketType = types.find((t) => t.id === typeId);
-  const holding = cinema.phase !== 'NONE';
 
-  // Isha's CheckoutPanel calls onPay(otp, upiOrCard): 16 digits = demo card, otherwise UPI ID.
-  const payFromCheckout = (otp, upiOrCard = '') => {
-    const v = upiOrCard.replace(/\s/g, '');
+  const ticketType = types.find((t) => t.id === typeId);
+  const holding = Boolean(activeHold && activeHold.status === 'HELD') || cinema.phase !== 'NONE';
+
+  const reserveWithBackend = async () => {
+    if (!cinema.selected.length) return;
+    setApiBusy(true);
+    try {
+      const hold = await api.createHold(
+        {
+          slotId: CINEMA_SLOT_ID,
+          quantity: cinema.selected.length,
+          seatIds: cinema.selected,
+        },
+        holdKeyRef.current
+      );
+      setActiveHold(hold);
+      payKeyRef.current = newIdempotencyKey('pay');
+      notify(`Hold #${hold.holdId} created (201)`);
+      await syncBackendState();
+    } catch (err) {
+      notify(err.code ? `${err.code}: ${err.message}` : err.message);
+      if (err.status === 409) holdKeyRef.current = newIdempotencyKey('hold');
+    } finally {
+      setApiBusy(false);
+    }
+    await cinema.reserve?.();
+  };
+
+  const payFromCheckout = async (otp, upiOrCard = '') => {
+    const clean = upiOrCard.replace(/\s/g, '');
+    const isCard = /^\d{16}$/.test(clean);
+    const payload = isCard
+      ? { method: 'CARD', cardNumber: clean, otp }
+      : { method: 'UPI', upiId: upiOrCard, otp };
+
+    if (activeHold?.holdId) {
+      setApiBusy(true);
+      try {
+        const payment = await api.pay(
+          { holdId: activeHold.holdId, ...payload },
+          payKeyRef.current
+        );
+        setActiveHold((prev) => (prev ? { ...prev, status: payment.status || 'CONFIRMED' } : prev));
+        notify(`Payment ${payment.status} • Booking ${payment.bookingId || ''}`);
+        await syncBackendState();
+      } catch (err) {
+        notify(err.code ? `${err.code}: ${err.message}` : err.message);
+        throw err;
+      } finally {
+        setApiBusy(false);
+      }
+    }
+
     return cinema.pay(
-      /^\d{16}$/.test(v)
-        ? { method: 'card', cardNumber: v, exp: '12/30', cvv: '123', otp }
+      isCard
+        ? { method: 'card', cardNumber: clean, exp: '12/30', cvv: '123', otp }
         : { method: 'upi', upiId: upiOrCard, otp }
     );
   };
-  // CheckoutPanel already shows GRACE / EXPIRED, so StatusBanner shows only the other edge cases.
+
+  const releaseHold = async () => {
+    if (activeHold?.holdId) {
+      setApiBusy(true);
+      try {
+        await api.releaseHold(activeHold.holdId);
+        setActiveHold(null);
+        holdKeyRef.current = newIdempotencyKey('hold');
+        notify('Hold released');
+        await syncBackendState();
+      } catch (err) {
+        notify(err.message);
+      } finally {
+        setApiBusy(false);
+      }
+    }
+    cinema.changeSeats?.();
+  };
+
   const banner = cinema.notice && !['GRACE', 'EXPIRED'].includes(cinema.notice.kind) ? cinema.notice : null;
 
   const changeType = (id) => {
@@ -56,38 +151,27 @@ export default function CinemaPage() {
     cinema.clearSelection();
   };
 
-  if (!cinema.firebaseReady) {
-    return (
-      <div className={UI.PAGE}>
-        <main className="mx-auto w-full max-w-[1200px] p-5">
-          <div className={UI.PANEL}>
-            <h2 className={UI.TITLE}>Firebase is not configured</h2>
-            <p className={`${UI.DESC} mt-2`}>
-              Add VITE_FIREBASE_API_KEY, VITE_FIREBASE_AUTH_DOMAIN, VITE_FIREBASE_PROJECT_ID and VITE_FIREBASE_APP_ID to
-              frontend/.env (ask Suraj for the values), then restart <code>npm run dev</code>.
-            </p>
-          </div>
-        </main>
-      </div>
-    );
-  }
-
   return (
     <div className={UI.PAGE}>
       <main className="mx-auto w-full max-w-[1200px] p-4 sm:p-5">
         <div className="mb-4 flex items-center justify-between">
           <h1 className="text-lg font-bold">Cinema Tickets</h1>
-          <span className="rounded-md border border-slate-700 px-2.5 py-1 text-[11px] text-slate-400">Pool: {POOL_LABEL}</span>
+          <div className="flex items-center gap-2 text-[11px] text-slate-400">
+            <span className="rounded-md border border-slate-700 px-2.5 py-1">Pool: {POOL_LABEL}</span>
+            {backendShards.length > 0 && (
+              <span className="rounded-md border border-slate-700 px-2.5 py-1 font-mono">
+                Shards: {backendShards.length}
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.8fr)_minmax(0,1.05fr)]">
-          {/* Left: movie + ticket type */}
           <div className="flex flex-col gap-4">
             <MovieInfo movie={MOVIE} />
             <TicketTypeSelector types={types} selected={typeId} onChange={changeType} disabled={holding} />
           </div>
 
-          {/* Centre: seat map */}
           <section className={`${UI.PANEL} self-start`}>
             <SeatGrid
               sections={SECTIONS}
@@ -99,13 +183,12 @@ export default function CinemaPage() {
             <SeatLegend connected={cinema.connected} />
           </section>
 
-          {/* Right: timer + banners + checkout + refund */}
           <div className="flex flex-col gap-4">
             <HoldTimer
               phase={cinema.phase}
               secondsLeft={cinema.secondsLeft}
               retried={cinema.retried}
-              busy={cinema.busy}
+              busy={cinema.busy || apiBusy}
               onRetry={cinema.retry}
             />
             <StatusBanner notice={banner} onPickAgain={cinema.pickAgain} />
@@ -120,13 +203,13 @@ export default function CinemaPage() {
                 <button
                   type="button"
                   className={`${UI.BTN} ${UI.BTN_PRIMARY} mt-2`}
-                  disabled={!cinema.selected.length || cinema.busy || !cinema.connected}
-                  onClick={cinema.reserve}
+                  disabled={!cinema.selected.length || cinema.busy || apiBusy}
+                  onClick={reserveWithBackend}
                 >
-                  Reserve seats
+                  {apiBusy ? 'Reserving...' : 'Reserve seats'}
                 </button>
                 <p className={`${UI.HINT} mt-2`}>
-                  Each Reserve click carries a unique idempotency key. Double clicks never book twice.
+                  Sends <code>POST /api/v1/allocations/holds</code> with <code>Idempotency-Key</code>.
                 </p>
               </div>
             )}
@@ -134,25 +217,21 @@ export default function CinemaPage() {
               seats={cinema.heldOrSelected}
               ticketType={ticketType?.name}
               total={cinema.total}
-              holdStatus={cinema.holdStatus === 'PROCESSING' ? 'HELD' : cinema.holdStatus}
+              holdStatus={activeHold?.status === 'HELD' || cinema.holdStatus === 'PROCESSING' ? 'HELD' : cinema.holdStatus}
               receipt={cinema.receipt}
               onPay={payFromCheckout}
-              onChangeSeats={cinema.holdStatus === 'EXPIRED' ? cinema.pickAgain : cinema.changeSeats}
+              onChangeSeats={cinema.holdStatus === 'EXPIRED' ? cinema.pickAgain : releaseHold}
             />
             <RefundPolicy showTime={MOVIE.showTime} />
           </div>
         </div>
 
-        <p className="mt-4 rounded-lg border border-slate-700/50 bg-[#0f1629] px-4 py-2.5 text-[11px] text-slate-400">
-          ☀ <b className="text-slate-300">Future scope:</b> Bot protection · CAPTCHA before reserve · one device per phone number
-        </p>
-
-        {cinema.message && (
+        {(toast || cinema.message) && (
           <div
             role="status"
             className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-slate-600 bg-slate-900 px-4 py-2.5 text-[13px] text-slate-100 shadow-xl"
           >
-            {cinema.message}
+            {toast || cinema.message}
           </div>
         )}
       </main>
