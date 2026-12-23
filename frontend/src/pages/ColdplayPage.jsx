@@ -10,6 +10,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
+import { Link, NavLink } from 'react-router-dom';
 import { db, firebaseReady, ensureSignedIn } from '../firebase';
 
 const EVENT_ID = 'coldplay-001';
@@ -25,7 +26,14 @@ const EVENT = {
   city: 'New Delhi',
 };
 
-const NAV = ['Home', 'Events', 'Analytics', 'Settings', 'Profile'];
+// Set `to` to the real route of each page. Items without `to` are placeholders for now.
+const NAV = [
+  { label: 'Home', to: '/' },
+  { label: 'Events' },
+  { label: 'Analytics' },
+  { label: 'Settings' },
+  { label: 'Profile' },
+];
 
 // Tickets are stored as individual seats in Firestore (so two people can never get the same one),
 // but the buyer only picks quantities per tier. Seats are assigned automatically.
@@ -565,20 +573,28 @@ export default function ColdplayPage() {
     <div className={PAGE} style={FONT}>
       {/* Header */}
       <header className="mx-auto flex w-[min(1100px,calc(100%-40px))] items-center justify-between py-7">
-        <a href="/" className="text-lg font-extrabold tracking-tight">
+        <Link to="/" className="text-lg font-extrabold tracking-tight">
           Flash<span className="text-[#c084fc]">Ledger</span>
-        </a>
+        </Link>
         <nav aria-label="Main" className="flex gap-5 text-xs font-medium sm:gap-6">
-          {NAV.map((n, i) => (
-            <a
-              key={n}
-              href="#"
-              aria-current={i === 0 ? 'page' : undefined}
-              className={`transition hover:text-white ${i === 0 ? 'text-white' : 'text-[#9b94e8]'}`}
-            >
-              {n}
-            </a>
-          ))}
+          {NAV.map((n) =>
+            n.to ? (
+              <NavLink
+                key={n.label}
+                to={n.to}
+                end
+                className={({ isActive }) =>
+                  `transition hover:text-white ${isActive ? 'text-white' : 'text-[#9b94e8]'}`
+                }
+              >
+                {n.label}
+              </NavLink>
+            ) : (
+              <a key={n.label} href="#" className="text-[#9b94e8] transition hover:text-white">
+                {n.label}
+              </a>
+            )
+          )}
         </nav>
       </header>
 
