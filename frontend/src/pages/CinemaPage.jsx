@@ -51,29 +51,6 @@ export default function CinemaPage() {
   // The hook owns the hold: one click = one hold, one payment, one release.
   const payFromCheckout = (otp, upiOrCard = '') => {
     const clean = upiOrCard.replace(/\s/g, '');
-    const isCard = /^\d{16}$/.test(clean);
-    const payload = isCard
-      ? { method: 'CARD', cardNumber: clean, otp }
-      : { method: 'UPI', upiId: upiOrCard, otp };
-
-    if (activeHold?.holdId) {
-      setApiBusy(true);
-      try {
-        const payment = await api.pay(
-          { holdId: activeHold.holdId, ...payload },
-          payKeyRef.current
-        );
-        setActiveHold((prev) => (prev ? { ...prev, status: payment.status || 'CONFIRMED' } : prev));
-        notify(`Payment ${payment.status} â€¢ Booking ${payment.bookingId || ''}`);
-        await syncBackendState();
-      } catch (err) {
-        notify(err.code ? `${err.code}: ${err.message}` : err.message);
-        throw err;
-      } finally {
-        setApiBusy(false);
-      }
-    }
-
     return cinema.pay(
       /^\d{16}$/.test(clean)
         ? { method: 'card', cardNumber: clean, exp: '12/30', cvv: '123', otp }
