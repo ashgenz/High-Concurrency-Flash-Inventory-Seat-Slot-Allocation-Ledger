@@ -47,6 +47,18 @@ public interface ReservationHoldRepository extends JpaRepository<ReservationHold
                     @Param("expired") HoldStatus expired,
                     @Param("now") Instant now);
 
+    /** Ghost hold: moves expiresAt once, only while the hold is active. Returns rows changed. */
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("""
+           update ReservationHold h
+              set h.expiresAt = :newExpiresAt, h.retried = true, h.updatedAt = :now
+            where h.id = :id and h.status = :held and h.retried = false and h.expiresAt > :now
+           """)
+    int extendOnce(@Param("id") Long id,
+                   @Param("held") HoldStatus held,
+                   @Param("newExpiresAt") Instant newExpiresAt,
+                   @Param("now") Instant now);
+
     /** Generic guarded transition (e.g. HELD -> RELEASED). Returns rows changed. */
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("""

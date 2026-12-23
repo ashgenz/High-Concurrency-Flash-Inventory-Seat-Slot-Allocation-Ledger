@@ -55,6 +55,12 @@ public class AllocationController {
         return allocation.release(holdId, currentUser.resolveOrNull(userId));
     }
 
+    /** Ghost hold: extra time to pay, once per hold. */
+    @PostMapping("/holds/{holdId}/extend")
+    public HoldResponse extend(@PathVariable Long holdId, @RequestParam(required = false) String userId) {
+        return allocation.extend(holdId, currentUser.resolveOrNull(userId));
+    }
+
     @GetMapping("/holds/{holdId}")
     public HoldResponse get(@PathVariable Long holdId) {
         return allocation.getHold(holdId);
