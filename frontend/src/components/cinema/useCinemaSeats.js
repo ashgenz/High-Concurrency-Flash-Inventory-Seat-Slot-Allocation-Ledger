@@ -268,7 +268,22 @@ export default function useCinemaSeats() {
           ? { holdId: holdRef.current.holdId, method: 'CARD', cardNumber: details.cardNumber.replace(/\s/g, ''), otp: details.otp }
           : { holdId: holdRef.current.holdId, method: 'UPI', upiId: details.upiId.trim(), otp: details.otp };
 
-      const res = await api.pay(payload, payKeyRef.current);
+      let res;
+      try {
+        res = await api.pay(payload, payKeyRef.current);
+      } catch (e) {
+        if (e.status) payKeyRef.current = newIdempotencyKey('cinema-pay');
+        setPayState('failed'); // never stay stuck on "processing"
+        if (e.status === 410) await syncSeats();
+        throw e;
+      }
+      if (res?.status === 'FAILED') {
+        payKeyRef.current = newIdempotencyKey('cinema-pay');
+        setPayState('failed');
+        const msg = `${res.failureReason || 'Payment failed'}. Your seats stay held until the timer ends.`;
+        notify(msg);
+        return { ok: false, message: msg };
+      }
       holdRef.current = null;
       holdKeyRef.current = newIdempotencyKey('cinema-hold');
       setPayState('idle');
