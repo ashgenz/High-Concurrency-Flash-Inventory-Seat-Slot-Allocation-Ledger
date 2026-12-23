@@ -1,19 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, newIdempotencyKey } from '../../services/api';
-import { DEMO, GRACE_SECONDS, HOLD_SECONDS, MAX_SEATS, SEAT, SEATS } from './cinemaLayout';
+import useGhostHold from '../ghosthold/useGhostHold';
+import { DEMO, MAX_SEATS, SEAT, SEATS } from './cinemaLayout';
 
 const SLOT_ID = Number(import.meta.env.VITE_CINEMA_SLOT_ID || 2);
-const HOLD_MS = HOLD_SECONDS * 1000;
-const GRACE_MS = GRACE_SECONDS * 1000;
-const LOCAL_UID = 'local-session-user';
 
 const newPaymentId = () =>
   `PAY-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`.toUpperCase();
-
-export const graceEnd = (d) => d.holdExpiresAt + (d.retried ? 0 : GRACE_MS);
-
-const isFreeFor = (d, uid, now) =>
-  !d || (d.status === 'held' && (d.heldBy === uid || now > graceEnd(d)));
 
 function checkPayment({ method, cardNumber = '', exp = '', cvv = '', upiId = '', otp = '' }) {
   if (method === 'card') {
@@ -32,11 +25,10 @@ function checkPayment({ method, cardNumber = '', exp = '', cvv = '', upiId = '',
 }
 
 export default function useCinemaSeats() {
-  const [uid] = useState(LOCAL_UID);
+  const [hold, setHoldState] = useState(null); // { holdId, seatIds, expiresAt }
   const [connected, setConnected] = useState(false);
   const [seatData, setSeatData] = useState({});
   const [selected, setSelected] = useState([]);
-  const [now, setNow] = useState(Date.now());
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [payState, setPayState] = useState('idle');
@@ -49,6 +41,12 @@ export default function useCinemaSeats() {
   const payKeyRef = useRef(newIdempotencyKey('cinema-pay'));
   const msgTimer = useRef(null);
   const flashTimer = useRef(null);
+
+  const setHold = useCallback((h) => {
+    holdRef.current = h;
+    setHoldState(h);
+    if (!h) holdKeyRef.current = newIdempotencyKey('cinema-hold');
+  }, []);
 
   const notify = useCallback((msg) => {
     setMessage(msg);
@@ -70,22 +68,14 @@ export default function useCinemaSeats() {
       for (const s of seats) {
         const key = s.label; // backend seat name, e.g. "D5"
         if (!key) continue;
-        if (s.status === 'SOLD') mapped[key] = { status: 'sold', soldTo: s.userId || null };
-        else if (s.status === 'HELD') {
-          mapped[key] = {
-            status: 'held',
-            heldBy: holdRef.current?.seatIds?.includes(key) ? uid : 'remote',
-            holdExpiresAt: holdRef.current?.expiresAt ? Date.parse(holdRef.current.expiresAt) : Date.now() + HOLD_MS,
-            retried: Boolean(holdRef.current?.retried),
-          };
-        }
+        if (s.status === 'SOLD' || s.status === 'HELD') mapped[key] = s.status.toLowerCase();
       }
       setSeatData(mapped);
       setConnected(true);
     } catch {
       setConnected(false);
     }
-  }, [uid]);
+  }, []);
 
   // Hold still active after a refresh or page change: take it back so the timer shows again.
   const restoreHold = useCallback(async () => {
@@ -93,12 +83,12 @@ export default function useCinemaSeats() {
       const holds = await api.activeHolds();
       const mine = holds.find((h) => h.slotId === SLOT_ID && Date.parse(h.expiresAt) > Date.now());
       if (mine && !holdRef.current) {
-        holdRef.current = { holdId: mine.holdId, seatIds: mine.seatIds, expiresAt: mine.expiresAt, retried: false };
+        setHold({ holdId: mine.holdId, seatIds: mine.seatIds, expiresAt: Date.parse(mine.expiresAt) });
       }
     } catch {
       // no hold to restore
     }
-  }, []);
+  }, [setHold]);
 
   useEffect(() => {
     restoreHold().then(syncSeats);
@@ -106,48 +96,43 @@ export default function useCinemaSeats() {
     return () => clearInterval(poll);
   }, [restoreHold, syncSeats]);
 
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 500);
-    return () => clearInterval(t);
-  }, []);
+  const ghost = useGhostHold({
+    holdId: hold?.holdId,
+    expiresAt: hold?.expiresAt,
+    paying: payState === 'processing',
+    onExtended: (iso) => setHold({ ...holdRef.current, expiresAt: Date.parse(iso) }),
+    onRelease: async () => {
+      const id = holdRef.current?.holdId;
+      setHold(null);
+      setPayState('idle');
+      if (id) await api.releaseHold(id).catch(() => {}); // if this fails, the backend expiry frees the seats
+      await syncSeats();
+    },
+  });
+  const { phase, secondsLeft } = ghost;
+  const myHeld = useMemo(() => (phase !== 'NONE' && hold ? hold.seatIds : []), [phase, hold]);
 
   const stateOf = useCallback(
     (id) => {
-      const d = seatData[id];
-      if (d?.status === 'sold') return d.soldTo === uid ? 'mine-sold' : 'sold';
-      if (d?.status === 'held' && now <= graceEnd(d)) return d.heldBy === uid ? 'mine' : 'held';
-      return selected.includes(id) ? 'selected' : 'free';
+      if (myHeld.includes(id)) return 'mine';
+      return seatData[id] || (selected.includes(id) ? 'selected' : 'free');
     },
-    [seatData, now, uid, selected]
+    [seatData, myHeld, selected]
   );
-
-  const myHeld = useMemo(
-    () => SEATS.filter((s) => seatData[s.id]?.status === 'held' && seatData[s.id]?.heldBy === uid).map((s) => s.id),
-    [seatData, uid]
-  );
-  const first = myHeld.length ? seatData[myHeld[0]] : null;
-  const expiresAt = first ? Math.min(...myHeld.map((id) => seatData[id].holdExpiresAt)) : 0;
-  const endsAt = first ? Math.min(...myHeld.map((id) => graceEnd(seatData[id]))) : 0;
-  const retried = Boolean(first?.retried);
-
-  let phase = 'NONE';
-  if (myHeld.length && now < expiresAt) phase = 'HELD';
-  else if (myHeld.length && now <= endsAt) phase = 'GRACE';
-  const secondsLeft =
-    phase === 'HELD' ? Math.ceil((expiresAt - now) / 1000) : phase === 'GRACE' ? Math.ceil((endsAt - now) / 1000) : 0;
 
   let holdStatus = phase;
   if (receipt) holdStatus = 'CONFIRMED';
   else if (payState === 'processing') holdStatus = 'PROCESSING';
   else if (payState === 'failed' && phase !== 'NONE') holdStatus = 'PAYMENT_FAILED';
 
+  // Time is over: the backend has released the seats.
   useEffect(() => {
-    if (!holdRef.current?.holdId || myHeld.length > 0 || phase !== 'NONE' || payState === 'processing') return;
-    holdRef.current = null;
-    holdKeyRef.current = newIdempotencyKey('cinema-hold');
+    if (!hold || phase !== 'NONE' || payState === 'processing') return;
+    setHold(null);
     setExpired(true);
     setPayState('idle');
-  }, [myHeld.length, phase, payState]);
+    syncSeats();
+  }, [hold, phase, payState, setHold, syncSeats]);
 
   async function run(fn) {
     if (busy) return undefined;
@@ -199,15 +184,7 @@ export default function useCinemaSeats() {
         await syncSeats(); // show who took the seat
         throw e;
       }
-      const expTs = created?.expiresAt ? Date.parse(created.expiresAt) : Date.now() + HOLD_MS;
-      holdRef.current = { holdId: created.holdId, seatIds: ids, expiresAt: created.expiresAt, retried: false };
-      setSeatData((prev) => {
-        const next = { ...prev };
-        ids.forEach((id) => {
-          next[id] = { status: 'held', heldBy: uid, holdExpiresAt: expTs, retried: false };
-        });
-        return next;
-      });
+      setHold({ holdId: created.holdId, seatIds: ids, expiresAt: Date.parse(created.expiresAt) });
       setSelected([]);
       setPayState('idle');
       setReceipt(null);
@@ -216,26 +193,10 @@ export default function useCinemaSeats() {
       await syncSeats();
     });
 
-  const retry = () =>
-    run(async () => {
-      if (!holdRef.current?.holdId || retried) return;
-      const nextExp = Date.now() + GRACE_MS;
-      holdRef.current = { ...holdRef.current, retried: true };
-      setSeatData((prev) => {
-        const next = { ...prev };
-        myHeld.forEach((id) => {
-          if (next[id]) next[id] = { ...next[id], holdExpiresAt: nextExp, retried: true };
-        });
-        return next;
-      });
-      notify(`Retry granted: ${GRACE_SECONDS} more seconds to pay.`);
-    });
-
   const release = () =>
     run(async () => {
       if (holdRef.current?.holdId) await api.releaseHold(holdRef.current.holdId);
-      holdRef.current = null;
-      holdKeyRef.current = newIdempotencyKey('cinema-hold');
+      setHold(null);
       setPayState('idle');
       notify('Hold released. Seats are back on sale.');
       await syncSeats();
@@ -274,7 +235,11 @@ export default function useCinemaSeats() {
       } catch (e) {
         if (e.status) payKeyRef.current = newIdempotencyKey('cinema-pay');
         setPayState('failed'); // never stay stuck on "processing"
-        if (e.status === 410) await syncSeats();
+        if (e.status === 410) {
+          setHold(null);
+          setExpired(true);
+          await syncSeats();
+        }
         throw e;
       }
       if (res?.status === 'FAILED') {
@@ -284,8 +249,7 @@ export default function useCinemaSeats() {
         notify(msg);
         return { ok: false, message: msg };
       }
-      holdRef.current = null;
-      holdKeyRef.current = newIdempotencyKey('cinema-hold');
+      setHold(null);
       setPayState('idle');
       const r = {
         paymentId: res?.gatewayRef || res?.bookingId || paymentId,
@@ -316,7 +280,7 @@ export default function useCinemaSeats() {
     notice = {
       kind: 'GRACE',
       tone: 'warn',
-      text: `Timer ended. Grace period 0:${String(secondsLeft).padStart(2, '0')} left. You can still ${retried ? 'pay' : 'retry'} before seats are released.`,
+      text: `Timer ended. ${secondsLeft} extra seconds left to pay before seats are released.`,
     };
   } else if (holdStatus === 'PROCESSING') {
     notice = { kind: 'DELAY', tone: 'warn', text: 'Waiting for OTP / bank confirmation. Timer stays visible.' };
@@ -329,7 +293,6 @@ export default function useCinemaSeats() {
   const total = heldOrSelected.reduce((sum, id) => sum + SEAT[id].section.price, 0);
 
   return {
-    firebaseReady: false,
     connected,
     busy,
     message,
@@ -342,14 +305,13 @@ export default function useCinemaSeats() {
     phase,
     holdStatus,
     secondsLeft,
-    retried,
+    guard: ghost.guard,
     receipt,
     notice,
     toggleSeat,
     clearSelection,
     pickAgain,
     reserve,
-    retry,
     release,
     changeSeats,
     pay,

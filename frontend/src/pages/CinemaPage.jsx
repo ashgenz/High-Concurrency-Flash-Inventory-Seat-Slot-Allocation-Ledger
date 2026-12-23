@@ -4,6 +4,7 @@ import useCinemaSeats from '../components/cinema/useCinemaSeats';
 import SeatGrid from '../components/cinema/SeatGrid';
 import SeatLegend from '../components/cinema/SeatLegend';
 import HoldTimer from '../components/cinema/HoldTimer';
+import GhostHoldGuard from '../components/ghosthold/GhostHoldGuard';
 import StatusBanner from '../components/cinema/StatusBanner';
 import MovieInfo from '../components/cinema/MovieInfo';
 import TicketTypeSelector from '../components/cinema/TicketTypeSelector';
@@ -62,6 +63,7 @@ export default function CinemaPage() {
 
   return (
     <div className={UI.PAGE}>
+      <GhostHoldGuard {...cinema.guard} />
       <main className="mx-auto w-full max-w-[1200px] p-4 sm:p-5">
         <div className="mb-4 flex items-center justify-between">
           <h1 className="text-lg font-bold">Cinema Tickets</h1>
@@ -93,13 +95,7 @@ export default function CinemaPage() {
           </section>
 
           <div className="flex flex-col gap-4">
-            <HoldTimer
-              phase={cinema.phase}
-              secondsLeft={cinema.secondsLeft}
-              retried={cinema.retried}
-              busy={cinema.busy}
-              onRetry={cinema.retry}
-            />
+            <HoldTimer phase={cinema.phase} secondsLeft={cinema.secondsLeft} />
             <StatusBanner notice={banner} onPickAgain={cinema.pickAgain} />
             {!holding && cinema.holdStatus !== 'CONFIRMED' && (
               <div className={UI.PANEL}>

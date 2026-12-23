@@ -1,6 +1,7 @@
 // Cinema booking flow against a fake backend that follows the real API contract.
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import CinemaPage from '../../../pages/CinemaPage';
 
@@ -48,7 +49,7 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 const openPage = async () => {
-  render(<CinemaPage />);
+  render(<MemoryRouter><CinemaPage /></MemoryRouter>);
   await screen.findByRole('button', { name: /Seat D1, taken|Seat D1, sold/i });
 };
 const reserveD2 = async () => {
@@ -73,7 +74,7 @@ describe('Cinema hold and timer', () => {
   it('shows the timer again when the page is reopened during a hold', async () => {
     holds = [newHold(['D2'])];
     markSeats(['D2'], 'HELD');
-    render(<CinemaPage />);
+    render(<MemoryRouter><CinemaPage /></MemoryRouter>);
     expect(await screen.findByRole('timer')).toBeInTheDocument();
   });
 
