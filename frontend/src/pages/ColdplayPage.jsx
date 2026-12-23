@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, newIdempotencyKey } from '../services/api';
+import useGhostHold from '../components/ghosthold/useGhostHold';
+import GhostHoldGuard from '../components/ghosthold/GhostHoldGuard';
 
 const SLOT_ID = Number(import.meta.env.VITE_COLDPLAY_SLOT_ID || 1);
 const MAX_SEATS = 5;
-const HOLD_SECONDS = 150;
-const HOLD_LABEL = '2 min 30 sec';
+const HOLD_LABEL = '2 minutes';
 const DECLINE_CARD = '4000000000000002';
 
 const EVENT = {
@@ -108,6 +109,17 @@ export default function ColdplayPage() {
     }
   }, []);
 
+  // Hold still active when the page opens: show it again with its timer.
+  useEffect(() => {
+    api
+      .activeHolds()
+      .then((holds) => {
+        const mine = holds.find((h) => h.slotId === SLOT_ID && Date.parse(h.expiresAt) > Date.now());
+        if (mine) setHold((prev) => prev || mine);
+      })
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     refreshSlot();
     const poll = setInterval(refreshSlot, 5000);
@@ -121,7 +133,23 @@ export default function ColdplayPage() {
 
   const expiresMs = hold?.expiresAt ? Date.parse(hold.expiresAt) : 0;
   const holdActive = Boolean(hold?.holdId && hold.status === 'HELD' && expiresMs > now);
-  const remaining = holdActive ? Math.max(0, Math.ceil((expiresMs - now) / 1000)) : 0;
+  const ghost = useGhostHold({
+    holdId: hold?.status === 'HELD' ? hold.holdId : null,
+    expiresAt: expiresMs,
+    paying: payStatus === 'processing',
+    onExtended: (iso) => setHold((prev) => (prev ? { ...prev, expiresAt: iso } : prev)),
+    onRelease: async () => {
+      const id = hold.holdId;
+      setHold(null);
+      setConfirmed(false);
+      setPayOpen(false);
+      holdKeyRef.current = newIdempotencyKey('coldplay-hold');
+      addLog('Hold released', `Hold #${id} released`);
+      await api.releaseHold(id).catch(() => {}); // if this fails, the backend expiry frees the tickets
+      await refreshSlot();
+    },
+  });
+  const remaining = ghost.secondsLeft;
 
   useEffect(() => {
     if (hold?.holdId && hold.status === 'HELD' && expiresMs > 0 && expiresMs <= now) {
@@ -280,6 +308,7 @@ export default function ColdplayPage() {
 
   return (
     <div className={PAGE} style={FONT}>
+      <GhostHoldGuard {...ghost.guard} />
       <header className="mx-auto flex w-[min(1100px,calc(100%-40px))] items-center justify-between py-7">
         <a href="/" className="text-lg font-extrabold tracking-tight">
           Flash<span className="text-[#c084fc]">Ledger</span>
@@ -415,7 +444,7 @@ export default function ColdplayPage() {
                   </span>
                 </div>
                 <div className="mt-3 flex items-center justify-between text-[11px]">
-                  <span className={MUTED}>Time remaining</span>
+                  <span className={MUTED}>{ghost.phase === 'GRACE' ? 'Extra time to pay' : 'Time remaining'}</span>
                   <span className={timerClass}>{mmss(remaining)}</span>
                 </div>
                 <div className="mt-4 flex gap-2.5">
