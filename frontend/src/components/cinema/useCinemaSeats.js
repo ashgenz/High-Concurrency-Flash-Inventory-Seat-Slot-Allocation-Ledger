@@ -87,11 +87,24 @@ export default function useCinemaSeats() {
     }
   }, [uid]);
 
+  // Hold still active after a refresh or page change: take it back so the timer shows again.
+  const restoreHold = useCallback(async () => {
+    try {
+      const holds = await api.activeHolds();
+      const mine = holds.find((h) => h.slotId === SLOT_ID && Date.parse(h.expiresAt) > Date.now());
+      if (mine && !holdRef.current) {
+        holdRef.current = { holdId: mine.holdId, seatIds: mine.seatIds, expiresAt: mine.expiresAt, retried: false };
+      }
+    } catch {
+      // no hold to restore
+    }
+  }, []);
+
   useEffect(() => {
-    syncSeats();
+    restoreHold().then(syncSeats);
     const poll = setInterval(syncSeats, 5000);
     return () => clearInterval(poll);
-  }, [syncSeats]);
+  }, [restoreHold, syncSeats]);
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 500);
