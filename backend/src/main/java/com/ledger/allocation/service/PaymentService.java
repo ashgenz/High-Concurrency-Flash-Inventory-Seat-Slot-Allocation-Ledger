@@ -1,16 +1,22 @@
 package com.ledger.allocation.service;
 
 import com.ledger.allocation.api.dto.request.PaymentRequest;
+import com.ledger.allocation.api.dto.request.RefundRequest;
 import com.ledger.allocation.api.dto.response.ConfirmResponse;
 import com.ledger.allocation.api.dto.response.PaymentResponse;
+import com.ledger.allocation.api.dto.response.RefundResponse;
 import com.ledger.allocation.domain.entity.BookingConfirmation;
+import com.ledger.allocation.domain.entity.InventorySlot;
 import com.ledger.allocation.domain.entity.Payment;
 import com.ledger.allocation.domain.entity.Refund;
 import com.ledger.allocation.domain.entity.ReservationHold;
+import com.ledger.allocation.domain.entity.Seat;
 import com.ledger.allocation.domain.enums.HoldStatus;
 import com.ledger.allocation.domain.enums.LedgerEventType;
 import com.ledger.allocation.domain.enums.PaymentStatus;
+import com.ledger.allocation.domain.enums.SeatStatus;
 import com.ledger.allocation.domain.exception.BadRequestException;
+import com.ledger.allocation.domain.exception.ConflictException;
 import com.ledger.allocation.domain.exception.GoneException;
 import com.ledger.allocation.domain.exception.NotFoundException;
 import com.ledger.allocation.infrastructure.time.ClockProvider;
@@ -18,10 +24,21 @@ import com.ledger.allocation.repository.BookingConfirmationRepository;
 import com.ledger.allocation.repository.PaymentRepository;
 import com.ledger.allocation.repository.RefundRepository;
 import com.ledger.allocation.repository.ReservationHoldRepository;
+import com.ledger.allocation.repository.SeatRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.Arrays;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * Demo payment gateway + booking. No real money moves.
@@ -39,26 +56,31 @@ public class PaymentService {
     private final RefundRepository refunds;
     private final BookingConfirmationRepository bookings;
     private final ReservationHoldRepository holds;
+    private final SeatRepository seats;
     private final AllocationService allocation;
     private final InventoryService inventory;
     private final LedgerService ledger;
     private final OtpService otpService;
     private final ClockProvider clock;
+    private final TransactionTemplate tx;
     private final boolean requireOtpChallenge;
 
     public PaymentService(PaymentRepository payments, RefundRepository refunds, BookingConfirmationRepository bookings,
-                          ReservationHoldRepository holds, AllocationService allocation, InventoryService inventory,
-                          LedgerService ledger, OtpService otpService, ClockProvider clock,
+                          ReservationHoldRepository holds, SeatRepository seats, AllocationService allocation,
+                          InventoryService inventory, LedgerService ledger, OtpService otpService, ClockProvider clock,
+                          PlatformTransactionManager txManager,
                           @Value("${otp.require-challenge:false}") boolean requireOtpChallenge) {
         this.payments = payments;
         this.refunds = refunds;
         this.bookings = bookings;
         this.holds = holds;
+        this.seats = seats;
         this.allocation = allocation;
         this.inventory = inventory;
         this.ledger = ledger;
         this.otpService = otpService;
         this.clock = clock;
+        this.tx = new TransactionTemplate(txManager);
         this.requireOtpChallenge = requireOtpChallenge;
     }
 
@@ -136,6 +158,154 @@ public class PaymentService {
         BookingConfirmation b = bookings.findByBookingRef(bookingRef)
                 .orElseThrow(() -> new NotFoundException("BOOKING_NOT_FOUND", "No booking " + bookingRef));
         return new ConfirmResponse(b.getBookingRef(), b.getStatus(), b.getHoldId(), b.getAmount());
+    }
+
+    /**
+     * Full or partial refund of a confirmed booking.
+     * Returns refunded seats/units to AVAILABLE so they can be booked again, updates booking/payment status,
+     * and records REFUNDED in the append-only ledger.
+     */
+    public RefundResponse refund(String bookingRef, RefundRequest request, String userId) {
+        return tx.execute(status -> tryRefund(bookingRef, request, userId));
+    }
+
+    @Transactional(readOnly = true)
+    public List<RefundResponse> refundsForBooking(String bookingRef, String userId) {
+        BookingConfirmation booking = bookings.findByBookingRef(bookingRef)
+                .orElseThrow(() -> new NotFoundException("BOOKING_NOT_FOUND", "No booking " + bookingRef));
+        if (userId != null && !userId.equals(booking.getUserId())) {
+            throw new NotFoundException("BOOKING_NOT_FOUND", "No booking " + bookingRef);
+        }
+        List<String> remaining = seats.findByHoldId(booking.getHoldId()).stream()
+                .filter(s -> s.getStatus() == SeatStatus.SOLD)
+                .map(Seat::getSeatLabel)
+                .toList();
+        return refunds.findByBookingIdOrderByIdAsc(booking.getId()).stream()
+                .map(r -> {
+                    List<String> seatList = r.getSeatLabels() == null || r.getSeatLabels().isBlank()
+                            ? List.of()
+                            : Arrays.asList(r.getSeatLabels().split(","));
+                    return new RefundResponse(r.getId(), booking.getBookingRef(), booking.getStatus(), r.getAmount(),
+                            booking.getRefundedAmount(), booking.getAmount(), seatList, remaining, r.getStatus(), r.getCreatedAt());
+                })
+                .toList();
+    }
+
+    private RefundResponse tryRefund(String bookingRef, RefundRequest request, String userId) {
+        BookingConfirmation booking = bookings.findByBookingRef(bookingRef)
+                .orElseThrow(() -> new NotFoundException("BOOKING_NOT_FOUND", "No booking " + bookingRef));
+        if (userId != null && !userId.equals(booking.getUserId())) {
+            throw new NotFoundException("BOOKING_NOT_FOUND", "No booking " + bookingRef);
+        }
+        if ("REFUNDED".equals(booking.getStatus())) {
+            throw new ConflictException("ALREADY_REFUNDED", "Booking " + bookingRef + " was already fully refunded");
+        }
+
+        ReservationHold hold = holds.findById(booking.getHoldId())
+                .orElseThrow(() -> new NotFoundException("HOLD_NOT_FOUND", "No hold with id " + booking.getHoldId()));
+        InventorySlot slot = inventory.getSlotEntity(booking.getSlotId());
+
+        long refundAmount;
+        int refundedQty;
+        List<String> refundedLabels;
+        List<String> remainingLabels;
+        boolean fullRefund;
+
+        if (slot.isSeated()) {
+            List<Seat> activeSoldSeats = seats.findByHoldId(hold.getId()).stream()
+                    .filter(s -> s.getStatus() == SeatStatus.SOLD)
+                    .toList();
+            if (activeSoldSeats.isEmpty()) {
+                throw new ConflictException("ALREADY_REFUNDED", "No refundable tickets remain for booking " + bookingRef);
+            }
+            Map<String, Seat> byLabel = activeSoldSeats.stream()
+                    .collect(Collectors.toMap(Seat::getSeatLabel, Function.identity()));
+
+            List<Seat> toRefund;
+            if (request != null && request.seatIds() != null && !request.seatIds().isEmpty()) {
+                Set<String> requested = request.seatIds().stream()
+                        .map(String::trim)
+                        .collect(Collectors.toCollection(LinkedHashSet::new));
+                toRefund = new java.util.ArrayList<>(requested.size());
+                for (String label : requested) {
+                    Seat seat = byLabel.get(label);
+                    if (seat == null) {
+                        throw new ConflictException("SEAT_NOT_REFUNDABLE",
+                                "Ticket " + label + " cannot be refunded or was already refunded");
+                    }
+                    toRefund.add(seat);
+                }
+            } else {
+                toRefund = activeSoldSeats;
+            }
+
+            refundAmount = toRefund.stream().mapToLong(Seat::getPrice).sum();
+            refundedQty = toRefund.size();
+            refundedLabels = toRefund.stream().map(Seat::getSeatLabel).toList();
+            Set<String> refundedSet = Set.copyOf(refundedLabels);
+            remainingLabels = activeSoldSeats.stream()
+                    .map(Seat::getSeatLabel)
+                    .filter(l -> !refundedSet.contains(l))
+                    .toList();
+            fullRefund = remainingLabels.isEmpty();
+
+            inventory.restoreSoldSeats(toRefund);
+        } else {
+            int unitPrice = slot.getUnitPrice();
+            int alreadyRefundedQty = unitPrice > 0 ? (int) (booking.getRefundedAmount() / unitPrice) : 0;
+            int remainingQty = hold.getQuantity() - alreadyRefundedQty;
+            if (remainingQty <= 0) {
+                throw new ConflictException("ALREADY_REFUNDED", "Booking " + bookingRef + " was already fully refunded");
+            }
+            int requestedQty = (request != null && request.quantity() != null) ? request.quantity() : remainingQty;
+            if (requestedQty <= 0 || requestedQty > remainingQty) {
+                throw new BadRequestException("INVALID_REFUND_QUANTITY",
+                        "Refund quantity must be between 1 and " + remainingQty);
+            }
+            refundedQty = requestedQty;
+            refundAmount = (long) refundedQty * unitPrice;
+            refundedLabels = List.of();
+            remainingLabels = List.of();
+            fullRefund = (refundedQty == remainingQty);
+
+            inventory.restoreSoldUnits(hold, refundedQty);
+        }
+
+        booking.setRefundedAmount(booking.getRefundedAmount() + refundAmount);
+        booking.setStatus(fullRefund ? "REFUNDED" : "PARTIALLY_REFUNDED");
+        bookings.save(booking);
+
+        if (booking.getPaymentId() != null) {
+            payments.findById(booking.getPaymentId()).ifPresent(p -> {
+                p.setStatus(fullRefund ? PaymentStatus.REFUNDED : PaymentStatus.PARTIALLY_REFUNDED);
+                payments.save(p);
+            });
+        }
+
+        String reason = (request != null && request.reason() != null && !request.reason().isBlank())
+                ? request.reason().trim()
+                : "USER_REQUESTED";
+        if (reason.length() > 64) {
+            reason = reason.substring(0, 64);
+        }
+
+        Refund refund = new Refund();
+        refund.setPaymentId(booking.getPaymentId());
+        refund.setBookingId(booking.getId());
+        refund.setAmount(refundAmount);
+        refund.setReason(reason);
+        refund.setStatus("COMPLETED");
+        refund.setSeatLabels(refundedLabels.isEmpty() ? null : String.join(",", refundedLabels));
+        refund.setCreatedAt(clock.now());
+        refund = refunds.save(refund);
+
+        String details = "booking=" + bookingRef + ", amount=" + refundAmount
+                + (refundedLabels.isEmpty() ? "" : ", seats=" + String.join(",", refundedLabels));
+        ledger.record(LedgerEventType.REFUNDED, hold.getId(), slot.getId(), refundedQty, details);
+
+        return new RefundResponse(refund.getId(), booking.getBookingRef(), booking.getStatus(), refundAmount,
+                booking.getRefundedAmount(), booking.getAmount(), refundedLabels, remainingLabels,
+                refund.getStatus(), refund.getCreatedAt());
     }
 
     // ------------------------------------------------------------------ demo gateway

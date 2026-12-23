@@ -9,5 +9,6 @@ public enum LedgerEventType {
     RELEASED,
     LATE_PAYMENT_CONFLICT,
     PAYMENT_FAILED,
-    REFUND_REQUESTED
+    REFUND_REQUESTED,
+    REFUNDED
 }
