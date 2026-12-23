@@ -82,7 +82,6 @@ export default function ColdplayPage() {
 
   const toastTimer = useRef(null);
   const holdKeyRef = useRef(newIdempotencyKey('coldplay-hold'));
-  const confirmKeyRef = useRef(newIdempotencyKey('coldplay-confirm'));
   const payKeyRef = useRef(newIdempotencyKey('coldplay-pay'));
 
   const notify = useCallback((msg) => {
@@ -188,7 +187,6 @@ export default function ColdplayPage() {
       );
       setHold(created);
       setConfirmed(false);
-      confirmKeyRef.current = newIdempotencyKey('coldplay-confirm');
       payKeyRef.current = newIdempotencyKey('coldplay-pay');
       addLog(`${t.name}, ${qty} ticket(s)`, `Hold #${created.holdId} (${created.status})`);
       notify(`Hold #${created.holdId} created.`);
@@ -210,10 +208,9 @@ export default function ColdplayPage() {
   const confirmBooking = () =>
     run(async () => {
       if (!hold?.holdId) return;
-      await api.confirmHold(hold.holdId, confirmKeyRef.current);
-      setConfirmed(true);
-      addLog('Booking confirmed', `Hold #${hold.holdId} ready for payment`);
-      notify('Booking confirmed. Continue to payment.');
+      setConfirmed(true); // tickets are sold only by the payment (POST /payments confirms the hold)
+      addLog('Ready for payment', `Hold #${hold.holdId}`);
+      notify('Continue to payment to book your tickets.');
     });
 
   const openPayment = () => {
@@ -252,6 +249,7 @@ export default function ColdplayPage() {
     try {
       const res = await api.pay(payload, payKeyRef.current);
       if (res.status === 'FAILED' || res.status === 'DECLINED') {
+        payKeyRef.current = newIdempotencyKey('coldplay-pay'); // the next try is a new payment
         setPayStatus('failed');
         setPayMsg(res.failureReason || 'Payment declined.');
         addLog('Payment failed', res.gatewayRef || '');
@@ -270,6 +268,7 @@ export default function ColdplayPage() {
       addLog('Payment successful', res.bookingId || res.gatewayRef || '');
       await refreshSlot();
     } catch (err) {
+      if (err.status) payKeyRef.current = newIdempotencyKey('coldplay-pay');
       setPayStatus('failed');
       setPayMsg(err.message || 'Payment failed');
       addLog('Payment failed', err.message);
