@@ -177,7 +177,15 @@ export default function useCinemaSeats() {
       if (!selected.length) return;
       const ids = [...selected];
       setExpired(false);
-      const created = await api.createHold({ slotId: SLOT_ID, quantity: ids.length, seatIds: ids }, holdKeyRef.current);
+      let created;
+      try {
+        created = await api.createHold({ slotId: SLOT_ID, quantity: ids.length, seatIds: ids }, holdKeyRef.current);
+      } catch (e) {
+        if (e.status) holdKeyRef.current = newIdempotencyKey('cinema-hold'); // answered with an error: next try is a new request
+        setSelected([]);
+        await syncSeats(); // show who took the seat
+        throw e;
+      }
       const expTs = created?.expiresAt ? Date.parse(created.expiresAt) : Date.now() + HOLD_MS;
       holdRef.current = { holdId: created.holdId, seatIds: ids, expiresAt: created.expiresAt, retried: false };
       setSeatData((prev) => {
