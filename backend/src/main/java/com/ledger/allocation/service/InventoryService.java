@@ -5,6 +5,7 @@ import com.ledger.allocation.api.dto.response.BalanceResponse;
 import com.ledger.allocation.api.dto.response.SeatResponse;
 import com.ledger.allocation.api.dto.response.ShardResponse;
 import com.ledger.allocation.api.dto.response.SlotResponse;
+import com.ledger.allocation.api.dto.response.TierResponse;
 import com.ledger.allocation.domain.entity.InventoryShard;
 import com.ledger.allocation.domain.entity.InventorySlot;
 import com.ledger.allocation.domain.entity.ReservationHold;
@@ -28,7 +29,9 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Events (slots), their inventory (shards or seats) and the read model
@@ -154,6 +157,31 @@ public class InventoryService {
     }
 
     @Transactional(readOnly = true)
+    public List<TierResponse> tiers(Long slotId) {
+        getSlotEntity(slotId);
+        Map<String, int[]> countsBySection = new LinkedHashMap<>();
+        Map<String, Integer> priceBySection = new LinkedHashMap<>();
+        for (Seat seat : seats.findBySlotIdOrderByIdAsc(slotId)) {
+            int[] c = countsBySection.computeIfAbsent(seat.getSection(), k -> new int[4]);
+            priceBySection.putIfAbsent(seat.getSection(), seat.getPrice());
+            c[0]++;
+            if (seat.getStatus() == SeatStatus.AVAILABLE) {
+                c[1]++;
+            } else if (seat.getStatus() == SeatStatus.HELD) {
+                c[2]++;
+            } else if (seat.getStatus() == SeatStatus.SOLD) {
+                c[3]++;
+            }
+        }
+        return countsBySection.entrySet().stream()
+                .map(e -> {
+                    int[] c = e.getValue();
+                    return new TierResponse(e.getKey(), priceBySection.get(e.getKey()), c[0], c[1], c[2], c[3]);
+                })
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
     public BalanceResponse balance(Long slotId) {
         InventorySlot slot = getSlotEntity(slotId);
         int[] c = counts(slot);
@@ -206,6 +234,29 @@ public class InventoryService {
             shard.setSoldCount(shard.getSoldCount() + hold.getQuantity());
             shards.saveAndFlush(shard);
         }
+    }
+
+    /** SOLD -> AVAILABLE (refund of confirmed seats). */
+    public void restoreSoldSeats(List<Seat> seatsToRestore) {
+        for (Seat s : seatsToRestore) {
+            if (s.getStatus() != SeatStatus.SOLD) {
+                throw new IllegalStateException("Seat " + s.getSeatLabel() + " is not SOLD");
+            }
+            s.setStatus(SeatStatus.AVAILABLE);
+            s.setHoldId(null);
+        }
+        seats.saveAllAndFlush(seatsToRestore);
+    }
+
+    /** SOLD -> AVAILABLE (refund of quantity-pool units). */
+    public void restoreSoldUnits(ReservationHold hold, int quantity) {
+        InventoryShard shard = shardOf(hold);
+        if (shard.getSoldCount() < quantity) {
+            throw new IllegalStateException("Shard sold count would go negative for hold " + hold.getId());
+        }
+        shard.setSoldCount(shard.getSoldCount() - quantity);
+        shard.setAvailableCount(shard.getAvailableCount() + quantity);
+        shards.saveAndFlush(shard);
     }
 
     /** Price of a hold: sum of seat prices, or quantity x unit price. */
@@ -280,8 +331,12 @@ public class InventoryService {
             return;
         }
         Instant tonight = clock.now().truncatedTo(ChronoUnit.DAYS).plus(19, ChronoUnit.HOURS).plus(30, ChronoUnit.MINUTES);
-        createSlot(new CreateSlotRequest("Coldplay · Music of the Spheres (VIP)", "CONCERT", "DY Patil Stadium",
-                tonight.plus(5, ChronoUnit.DAYS), 100, null, 4, 4, 1, 12000, false, null));
+        createSlot(new CreateSlotRequest("Coldplay · Music of the Spheres", "CONCERT", "DY Patil Stadium",
+                tonight.plus(5, ChronoUnit.DAYS), 0, 150, null, 5, 1, 0, true, List.of(
+                new CreateSlotRequest.SectionSpec("VIP Pit", List.of("VIP-A", "VIP-B"), 10, 12000),
+                new CreateSlotRequest.SectionSpec("Gold Stand", List.of("GLD-A", "GLD-B", "GLD-C"), 12, 8000),
+                new CreateSlotRequest.SectionSpec("Silver Stand", List.of("SLV-A", "SLV-B", "SLV-C"), 14, 4500),
+                new CreateSlotRequest.SectionSpec("Bronze Stand", List.of("GEN-A", "GEN-B"), 16, 2500))));
         createSlot(new CreateSlotRequest("Interstellar Rush · Audi 1", "CINEMA", "FlashLedger Cinemas",
                 tonight, 0, null, null, 5, 1, 0, true, List.of(
                 new CreateSlotRequest.SectionSpec("Silver", List.of("A", "B", "C"), 10, 200),
