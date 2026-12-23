@@ -68,7 +68,7 @@ export default function useCinemaSeats() {
       if (!Array.isArray(seats)) return;
       const mapped = {};
       for (const s of seats) {
-        const key = s.seatCode || s.seatId || String(s.id);
+        const key = s.label; // backend seat name, e.g. "D5"
         if (!key) continue;
         if (s.status === 'SOLD') mapped[key] = { status: 'sold', soldTo: s.userId || null };
         else if (s.status === 'HELD') {
@@ -87,11 +87,24 @@ export default function useCinemaSeats() {
     }
   }, [uid]);
 
+  // Hold still active after a refresh or page change: take it back so the timer shows again.
+  const restoreHold = useCallback(async () => {
+    try {
+      const holds = await api.activeHolds();
+      const mine = holds.find((h) => h.slotId === SLOT_ID && Date.parse(h.expiresAt) > Date.now());
+      if (mine && !holdRef.current) {
+        holdRef.current = { holdId: mine.holdId, seatIds: mine.seatIds, expiresAt: mine.expiresAt, retried: false };
+      }
+    } catch {
+      // no hold to restore
+    }
+  }, []);
+
   useEffect(() => {
-    syncSeats();
+    restoreHold().then(syncSeats);
     const poll = setInterval(syncSeats, 5000);
     return () => clearInterval(poll);
-  }, [syncSeats]);
+  }, [restoreHold, syncSeats]);
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 500);
@@ -177,7 +190,15 @@ export default function useCinemaSeats() {
       if (!selected.length) return;
       const ids = [...selected];
       setExpired(false);
-      const created = await api.createHold({ slotId: SLOT_ID, quantity: ids.length, seatIds: ids }, holdKeyRef.current);
+      let created;
+      try {
+        created = await api.createHold({ slotId: SLOT_ID, quantity: ids.length, seatIds: ids }, holdKeyRef.current);
+      } catch (e) {
+        if (e.status) holdKeyRef.current = newIdempotencyKey('cinema-hold'); // answered with an error: next try is a new request
+        setSelected([]);
+        await syncSeats(); // show who took the seat
+        throw e;
+      }
       const expTs = created?.expiresAt ? Date.parse(created.expiresAt) : Date.now() + HOLD_MS;
       holdRef.current = { holdId: created.holdId, seatIds: ids, expiresAt: created.expiresAt, retried: false };
       setSeatData((prev) => {
@@ -247,7 +268,22 @@ export default function useCinemaSeats() {
           ? { holdId: holdRef.current.holdId, method: 'CARD', cardNumber: details.cardNumber.replace(/\s/g, ''), otp: details.otp }
           : { holdId: holdRef.current.holdId, method: 'UPI', upiId: details.upiId.trim(), otp: details.otp };
 
-      const res = await api.pay(payload, payKeyRef.current);
+      let res;
+      try {
+        res = await api.pay(payload, payKeyRef.current);
+      } catch (e) {
+        if (e.status) payKeyRef.current = newIdempotencyKey('cinema-pay');
+        setPayState('failed'); // never stay stuck on "processing"
+        if (e.status === 410) await syncSeats();
+        throw e;
+      }
+      if (res?.status === 'FAILED') {
+        payKeyRef.current = newIdempotencyKey('cinema-pay');
+        setPayState('failed');
+        const msg = `${res.failureReason || 'Payment failed'}. Your seats stay held until the timer ends.`;
+        notify(msg);
+        return { ok: false, message: msg };
+      }
       holdRef.current = null;
       holdKeyRef.current = newIdempotencyKey('cinema-hold');
       setPayState('idle');
