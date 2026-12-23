@@ -16,6 +16,7 @@ spring:
 allocation:
   default-hold-ttl-seconds: 120          # hold lifetime
   jitter-max-ms: 5000                    # expiresAt = ttl + random(0..5 s)
+  ghost-hold-seconds: 30                 # extra time, once per hold, when payment is not done in time
   max-retries: 8                         # optimistic-lock retries per request
   sweep-interval-ms: 10000               # @Scheduled backup expiry sweep
 

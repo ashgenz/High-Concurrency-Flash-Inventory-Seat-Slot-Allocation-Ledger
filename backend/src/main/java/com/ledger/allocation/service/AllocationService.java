@@ -66,6 +66,7 @@ public class AllocationService {
     private final ClockProvider clock;
     private final TransactionTemplate tx;
     private final int maxRetries;
+    private final int ghostHoldSeconds;
 
     public AllocationService(InventoryService inventory, ReservationHoldRepository holds,
                              InventoryShardRepository shards, SeatRepository seats, HoldSeatRepository holdSeats,
@@ -73,7 +74,8 @@ public class AllocationService {
                              HoldQuotaPolicy quotaPolicy, ShardSelectionPolicy shardPolicy, JitterPolicy jitterPolicy,
                              HoldExpiryDelayQueue expiryQueue, ExpirySweeperService expiryService,
                              ClockProvider clock, PlatformTransactionManager txManager,
-                             @Value("${allocation.max-retries:8}") int maxRetries) {
+                             @Value("${allocation.max-retries:8}") int maxRetries,
+                             @Value("${allocation.ghost-hold-seconds:30}") int ghostHoldSeconds) {
         this.inventory = inventory;
         this.holds = holds;
         this.shards = shards;
@@ -89,6 +91,7 @@ public class AllocationService {
         this.clock = clock;
         this.tx = new TransactionTemplate(txManager);
         this.maxRetries = maxRetries;
+        this.ghostHoldSeconds = ghostHoldSeconds;
     }
 
     // ================================================================== HOLD
@@ -259,6 +262,37 @@ public class AllocationService {
         ledger.record(LedgerEventType.CONFIRMED, holdId, hold.getSlotId(), hold.getQuantity(),
                 "booking=" + booking.getBookingRef());
         return new ConfirmResponse(booking.getBookingRef(), HoldStatus.CONFIRMED.name(), holdId, amount);
+    }
+
+    // ================================================================== GHOST HOLD
+
+    /**
+     * Gives an unpaid hold extra time, once. Calling again changes nothing and returns the same expiry,
+     * so nobody can keep seats forever.
+     */
+    public HoldResponse extend(Long holdId, String userId) {
+        ReservationHold hold = loadOwned(holdId, userId);
+        Instant now = clock.now();
+        Instant newExpiresAt = hold.getExpiresAt().plusSeconds(ghostHoldSeconds);
+        Boolean extended = tx.execute(status -> {
+            if (holds.extendOnce(holdId, HoldStatus.HELD, newExpiresAt, now) == 0) {
+                return false;
+            }
+            ledger.record(LedgerEventType.HOLD_EXTENDED, holdId, hold.getSlotId(), hold.getQuantity(),
+                    "expiresAt=" + newExpiresAt);
+            return true;
+        });
+        ReservationHold fresh = holds.findById(holdId).orElseThrow();
+        if (Boolean.TRUE.equals(extended)) {
+            expiryQueue.cancel(holdId);
+            expiryQueue.schedule(holdId, fresh.getExpiresAt());
+        } else if (fresh.getStatus() == HoldStatus.EXPIRED
+                || (fresh.getStatus() == HoldStatus.HELD && !fresh.getExpiresAt().isAfter(now))) {
+            throw new GoneException("HOLD_EXPIRED", "This hold already expired");
+        } else if (fresh.getStatus() != HoldStatus.HELD) {
+            throw new ConflictException("HOLD_NOT_ACTIVE", "Hold is " + fresh.getStatus());
+        }
+        return toResponse(fresh, inventory.seatLabelsForHold(holdId), 1);
     }
 
     // ================================================================== RELEASE
