@@ -68,7 +68,7 @@ export default function useCinemaSeats() {
       if (!Array.isArray(seats)) return;
       const mapped = {};
       for (const s of seats) {
-        const key = s.seatCode || s.seatId || String(s.id);
+        const key = s.label; // backend seat name, e.g. "D5"
         if (!key) continue;
         if (s.status === 'SOLD') mapped[key] = { status: 'sold', soldTo: s.userId || null };
         else if (s.status === 'HELD') {
