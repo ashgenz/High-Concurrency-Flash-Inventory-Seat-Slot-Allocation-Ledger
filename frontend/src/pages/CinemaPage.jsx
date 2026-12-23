@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { POOL_LABEL, SECTIONS, UI, inr } from '../components/cinema/cinemaLayout';
 import useCinemaSeats from '../components/cinema/useCinemaSeats';
 import SeatGrid from '../components/cinema/SeatGrid';
@@ -9,6 +9,9 @@ import MovieInfo from '../components/cinema/MovieInfo';
 import TicketTypeSelector from '../components/cinema/TicketTypeSelector';
 import CheckoutPanel from '../components/cinema/CheckoutPanel';
 import RefundPolicy from '../components/cinema/RefundPolicy';
+import { usePastBookings } from '../components/cinema/usePastBookings';
+import PastBookingsPanel from '../components/cinema/PastBookingsPanel';
+import SeatColorLegend from '../components/cinema/SeatColorLegend';
 import { MOVIE_DATA as MOVIE } from '../components/cinema/cinemaData';
 import { api, newIdempotencyKey } from '../services/api';
 
@@ -16,6 +19,7 @@ const CINEMA_SLOT_ID = Number(import.meta.env.VITE_CINEMA_SLOT_ID || 2);
 
 export default function CinemaPage() {
   const cinema = useCinemaSeats();
+  const pastBookings = usePastBookings();
   const [typeId, setTypeId] = useState('GLD');
   const [backendSeats, setBackendSeats] = useState([]);
   const [backendShards, setBackendShards] = useState([]);
@@ -109,7 +113,7 @@ export default function CinemaPage() {
           payKeyRef.current
         );
         setActiveHold((prev) => (prev ? { ...prev, status: payment.status || 'CONFIRMED' } : prev));
-        notify(`Payment ${payment.status} • Booking ${payment.bookingId || ''}`);
+        notify(`Payment ${payment.status} â€¢ Booking ${payment.bookingId || ''}`);
         await syncBackendState();
       } catch (err) {
         notify(err.code ? `${err.code}: ${err.message}` : err.message);
@@ -235,6 +239,10 @@ export default function CinemaPage() {
           </div>
         )}
       </main>
+    
+      <div className="mt-6"><SeatColorLegend showTiers={true} />
+        <PastBookingsPanel bookings={pastBookings.bookings} loading={pastBookings.loading} error={pastBookings.error} onRefresh={pastBookings.refresh} /></div>
     </div>
   );
 }
+
