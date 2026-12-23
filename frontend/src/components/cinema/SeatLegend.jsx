@@ -1,4 +1,4 @@
-// Explains the seat colours + live availability note. Owner: Aliza.
+﻿// Explains the seat colours + live availability note. Owner: Aliza.
 import React from 'react';
 
 const ITEMS = [
@@ -20,7 +20,7 @@ export default function SeatLegend({ connected }) {
         ))}
       </ul>
       <p className="mt-2 text-[11px] text-emerald-400">
-        {connected ? '● Live availability · updates in real time' : '○ Connecting to live availability…'}
+        {connected ? 'Live availability synced' : 'Connecting to live seat sync...'}
       </p>
     </div>
   );
