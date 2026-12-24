@@ -1,22 +1,11 @@
 // frontend/src/pages/ColdplayPage.jsx  (styled with Tailwind CSS, no separate .css file)
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  collection,
-  doc,
-  onSnapshot,
-  query,
-  runTransaction,
-  setDoc,
-  updateDoc,
-  where,
-} from 'firebase/firestore';
 import { Link, NavLink } from 'react-router-dom';
-import { db, firebaseReady, ensureSignedIn } from '../firebase';
 
-const EVENT_ID = 'coldplay-001';
 const MAX_SEATS = 5; // max tickets per booking, across ALL tiers combined
 const HOLD_SECONDS = 150; // 2 min 30 sec to pay
 const HOLD_LABEL = '2 min 30 sec';
+const LOCAL_UID = 'local-user';
 
 const EVENT = {
   name: 'Coldplay',
@@ -35,8 +24,6 @@ const NAV = [
   { label: 'Profile' },
 ];
 
-// Tickets are stored as individual seats in Firestore (so two people can never get the same one),
-// but the buyer only picks quantities per tier. Seats are assigned automatically.
 const TIERS = [
   { id: 'VIP', name: 'VIP Pit', price: 12000, perk: 'Closest to the stage. Limited.', rows: ['A', 'B'], cols: 10, color: '#c084fc' },
   { id: 'GLD', name: 'Gold Stand', price: 8000, perk: 'Premium view, elevated seating.', rows: ['A', 'B', 'C'], cols: 12, color: '#ffc857' },
@@ -68,15 +55,6 @@ const ago = (t, now) => {
 const when = (t) => new Date(t).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
 const methodLabel = (p) => (p.method === 'card' ? `Card •••• ${p.last4}` : 'UPI');
 
-// A seat can be taken if it has no record, its hold expired, or the hold is already ours.
-const isFree = (d, uid) => !d || (d.status === 'held' && (d.holdExpiresAt <= Date.now() || d.heldBy === uid));
-
-const seatsCol = () => collection(db, 'events', EVENT_ID, 'seats');
-const paymentsCol = () => collection(db, 'events', EVENT_ID, 'payments');
-const seatRef = (id) => doc(db, 'events', EVENT_ID, 'seats', id);
-const payRef = (id) => doc(db, 'events', EVENT_ID, 'payments', id);
-const readAll = (tx, ids) => Promise.all(ids.map((id) => tx.get(seatRef(id))));
-
 // Demo gateway test values (like Stripe/Razorpay test mode).
 const DECLINE_CARD = '4000000000000002'; // always declined; any other valid card succeeds
 const newPaymentId = () => `PAY-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`.toUpperCase();
@@ -87,73 +65,6 @@ const refundableIds = (p) =>
   p.status === 'success' || p.status === 'partially_refunded'
     ? p.seatIds.filter((id) => !refundedIds(p).includes(id))
     : [];
-
-async function holdSeatsTx(ids, uid, expiresAt) {
-  await runTransaction(db, async (tx) => {
-    const snaps = await readAll(tx, ids);
-    snaps.forEach((s) => {
-      if (!isFree(s.exists() ? s.data() : null, uid)) throw new Error('Those tickets were just taken. Please try again.');
-    });
-    ids.forEach((id) => tx.set(seatRef(id), { status: 'held', heldBy: uid, holdExpiresAt: expiresAt }));
-  });
-}
-
-// Payment succeeded: mark the seats sold and the payment record successful in ONE transaction.
-async function completePaymentTx(ids, uid, paymentId) {
-  await runTransaction(db, async (tx) => {
-    const snaps = await readAll(tx, ids);
-    snaps.forEach((s, i) => {
-      const d = s.exists() ? s.data() : null;
-      if (!d || d.status !== 'held' || d.heldBy !== uid || d.holdExpiresAt <= Date.now()) {
-        throw new Error(`Your hold expired before payment finished (${ids[i]})`);
-      }
-    });
-    ids.forEach((id) => tx.set(seatRef(id), { status: 'sold', soldTo: uid, soldAt: Date.now(), paymentId }));
-    tx.update(payRef(paymentId), { status: 'success', completedAt: Date.now() });
-  });
-}
-
-async function releaseSeatsTx(ids, uid) {
-  await runTransaction(db, async (tx) => {
-    const snaps = await readAll(tx, ids);
-    snaps.forEach((s, i) => {
-      const d = s.exists() ? s.data() : null;
-      if (d && d.status === 'held' && d.heldBy === uid) tx.delete(seatRef(ids[i]));
-    });
-  });
-}
-
-// Refund: put the chosen tickets back on sale and record the refund on the payment, in ONE transaction.
-// Re-checking the payment and every seat inside the transaction makes a double refund impossible.
-async function refundTx(paymentId, seatIds, uid) {
-  return runTransaction(db, async (tx) => {
-    const pSnap = await tx.get(payRef(paymentId));
-    if (!pSnap.exists()) throw new Error('Payment not found.');
-    const p = pSnap.data();
-    if (p.uid !== uid) throw new Error('This booking belongs to another account.');
-    const todo = seatIds.filter((id) => refundableIds(p).includes(id));
-    if (!todo.length) throw new Error('These tickets were already refunded.');
-
-    const snaps = await readAll(tx, todo);
-    snaps.forEach((s, i) => {
-      const d = s.exists() ? s.data() : null;
-      if (!d || d.status !== 'sold' || d.soldTo !== uid || d.paymentId !== paymentId) {
-        throw new Error(`Ticket ${todo[i]} can no longer be refunded.`);
-      }
-    });
-
-    const amount = todo.reduce((sum, id) => sum + SEAT[id].tier.price, 0);
-    const allRefunded = [...refundedIds(p), ...todo];
-    todo.forEach((id) => tx.delete(seatRef(id)));
-    tx.update(payRef(paymentId), {
-      status: allRefunded.length === p.seatIds.length ? 'refunded' : 'partially_refunded',
-      refundedSeatIds: allRefunded,
-      refundedAmount: (p.refundedAmount || 0) + amount,
-      refundedAt: Date.now(),
-    });
-    return amount;
-  });
-}
 
 /* ------------------------- Tailwind class presets ------------------------- */
 const PAGE = 'min-h-screen bg-[#0b0a1f] text-[#f4f2ff]';
@@ -182,17 +93,17 @@ const STATUS_BADGE = {
 };
 
 export default function ColdplayPage() {
-  const [uid, setUid] = useState(null);
+  const [uid] = useState(LOCAL_UID);
   const [seatData, setSeatData] = useState({});
   const [payments, setPayments] = useState([]);
-  const [cart, setCart] = useState(EMPTY_CART); // tickets chosen per tier, e.g. { VIP: 1, GLD: 2, ... }
+  const [cart, setCart] = useState(EMPTY_CART);
   const [now, setNow] = useState(Date.now());
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState('');
   const [log, setLog] = useState([]);
   const [showAll, setShowAll] = useState(false);
-  const [problem, setProblem] = useState(''); // persistent error shown under the Hold button
-  const [confirmedHold, setConfirmedHold] = useState(0); // expiry time of the hold the user confirmed
+  const [problem, setProblem] = useState('');
+  const [confirmedHold, setConfirmedHold] = useState(0);
   // payment gateway (demo) state
   const [payOpen, setPayOpen] = useState(false);
   const [payStatus, setPayStatus] = useState('idle'); // idle | processing | success | failed
@@ -202,7 +113,7 @@ export default function ColdplayPage() {
   const [upi, setUpi] = useState('');
   const [receipt, setReceipt] = useState(null);
   // refund state
-  const [refundId, setRefundId] = useState(null); // payment being refunded (modal open when set)
+  const [refundId, setRefundId] = useState(null);
   const [refundSel, setRefundSel] = useState([]);
   const [refundStatus, setRefundStatus] = useState('idle'); // idle | processing | success | failed
   const [refundMsg, setRefundMsg] = useState('');
@@ -219,61 +130,12 @@ export default function ColdplayPage() {
     setLog((l) => [{ title, detail, time: Date.now() }, ...l].slice(0, 50));
   }, []);
 
-  // Sign in anonymously, then listen to all seats in real time.
-  useEffect(() => {
-    if (!firebaseReady) return undefined;
-    let cancelled = false;
-    let unsub = () => {};
-    ensureSignedIn()
-      .then((id) => {
-        if (cancelled) return;
-        setUid(id);
-        unsub = onSnapshot(
-          seatsCol(),
-          (snap) => {
-            const m = {};
-            snap.forEach((d) => {
-              m[d.id] = d.data();
-            });
-            setSeatData(m);
-          },
-          (err) => {
-            console.error('Firestore listen error:', err);
-            setProblem(`Live updates failed: ${err.message}. Check your Firestore security rules.`);
-          }
-        );
-      })
-      .catch((err) => {
-        console.error('Sign-in error:', err);
-        setProblem(`Sign-in failed: ${err.message}. Enable Anonymous sign-in in Firebase Authentication.`);
-      });
-    return () => {
-      cancelled = true;
-      unsub();
-    };
-  }, []);
-
-  // Listen to this user's own payments (for "My bookings" and refunds).
-  useEffect(() => {
-    if (!firebaseReady || !uid) return undefined;
-    return onSnapshot(
-      query(paymentsCol(), where('uid', '==', uid)),
-      (snap) => {
-        const list = [];
-        snap.forEach((d) => list.push(d.data()));
-        setPayments(list);
-      },
-      (err) => console.error('Payments listen error:', err)
-    );
-  }, [uid]);
-
   // Clock for the countdown and "x mins ago" labels.
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 500);
     return () => clearInterval(t);
   }, []);
 
-  // Seats still available to this user right now (not sold, not held by someone else).
   const freeSeatsOf = useCallback(
     (tid) =>
       SEATS.filter((s) => {
@@ -287,7 +149,6 @@ export default function ColdplayPage() {
   );
   const available = (tid) => freeSeatsOf(tid).length;
 
-  // Seats this user has on hold (including ones whose time ran out, so we can clean them up).
   const myHeld = useMemo(
     () => SEATS.filter((s) => seatData[s.id]?.status === 'held' && seatData[s.id]?.heldBy === uid).map((s) => s.id),
     [seatData, uid]
@@ -297,7 +158,6 @@ export default function ColdplayPage() {
   const remaining = holdActive ? Math.ceil((holdExpiresAt - now) / 1000) : 0;
   const confirmed = holdActive && confirmedHold === holdExpiresAt;
 
-  // Tickets per tier: the held ones while a hold is active, otherwise the cart.
   const heldByTier = useMemo(() => {
     const m = {};
     myHeld.forEach((id) => {
@@ -311,7 +171,6 @@ export default function ColdplayPage() {
   const totalQty = lines.reduce((s, l) => s + l.qty, 0);
   const total = lines.reduce((s, l) => s + l.qty * l.tier.price, 0);
 
-  // If tickets in the cart get taken by someone else, trim the cart.
   useEffect(() => {
     setCart((c) => {
       let changed = false;
@@ -344,22 +203,22 @@ export default function ColdplayPage() {
     setCart({ ...cart, [t.id]: next });
   };
 
-  // Time is up: release the seats back to the pool.
+  // Release expired holds back to the pool.
   useEffect(() => {
     if (myHeld.length === 0 || holdActive || expiring.current || !uid) return;
     expiring.current = true;
-    releaseSeatsTx(myHeld, uid)
-      .then(() => {
-        addLog('Hold expired', `${myHeld.length} ticket(s) returned to inventory`);
-        notify('Time is up. Your tickets were released.');
-      })
-      .catch(() => {})
-      .finally(() => {
-        expiring.current = false;
+    setSeatData((prev) => {
+      const next = { ...prev };
+      myHeld.forEach((id) => {
+        if (next[id]?.status === 'held' && next[id]?.heldBy === uid) delete next[id];
       });
+      return next;
+    });
+    addLog('Hold expired', `${myHeld.length} ticket(s) returned to inventory`);
+    notify('Time is up. Your tickets were released.');
+    expiring.current = false;
   }, [myHeld, holdActive, uid, addLog, notify]);
 
-  // If the hold runs out while the payment form is open, close it.
   useEffect(() => {
     if (payOpen && !holdActive && payStatus !== 'processing' && payStatus !== 'success') {
       setPayOpen(false);
@@ -391,7 +250,14 @@ export default function ColdplayPage() {
         picks.push(...free.map((s) => s.id));
       }
       if (!picks.length) throw new Error('Choose at least one ticket first.');
-      await holdSeatsTx(picks, uid, Date.now() + HOLD_SECONDS * 1000);
+      const expiresAt = Date.now() + HOLD_SECONDS * 1000;
+      setSeatData((prev) => {
+        const next = { ...prev };
+        picks.forEach((id) => {
+          next[id] = { status: 'held', heldBy: uid, holdExpiresAt: expiresAt };
+        });
+        return next;
+      });
       setProblem('');
       setCart(EMPTY_CART);
       addLog(
@@ -403,7 +269,13 @@ export default function ColdplayPage() {
 
   const releaseHold = () =>
     run(async () => {
-      await releaseSeatsTx(myHeld, uid);
+      setSeatData((prev) => {
+        const next = { ...prev };
+        myHeld.forEach((id) => {
+          if (next[id]?.status === 'held' && next[id]?.heldBy === uid) delete next[id];
+        });
+        return next;
+      });
       addLog('Hold released', `${myHeld.length} ticket(s) back on sale`);
       notify('Hold released.');
     });
@@ -428,8 +300,6 @@ export default function ColdplayPage() {
     setReceipt(null);
   };
 
-  // Demo payment gateway: writes a payment record to Firestore, "processes" it, then books the seats.
-  // Card details are checked in the browser and NEVER stored; only the last 4 digits are kept.
   async function processPayment(e) {
     e.preventDefault();
     if (!confirmed || payStatus === 'processing') return;
@@ -457,37 +327,42 @@ export default function ColdplayPage() {
     setPayStatus('processing');
     setPayMsg('');
     try {
-      await setDoc(payRef(paymentId), {
-        paymentId,
-        uid,
-        seatIds: ids,
-        amount,
-        currency: 'INR',
-        method,
-        last4: method === 'card' ? digits.slice(-4) : null,
-        status: 'processing',
-        createdAt: Date.now(),
-      });
-      await new Promise((r) => setTimeout(r, 1500)); // pretend to talk to a bank
+      await new Promise((r) => setTimeout(r, 1500));
       if (!outcome.ok) {
-        await updateDoc(payRef(paymentId), { status: 'failed', reason: outcome.reason });
         addLog('Payment failed', `${paymentId} · ${outcome.reason}`);
         setPayStatus('failed');
         setPayMsg(`${outcome.reason}. Your tickets stay held until the timer ends, so you can try another method.`);
         return;
       }
-      await completePaymentTx(ids, uid, paymentId);
+      const completedAt = Date.now();
+      setSeatData((prev) => {
+        const next = { ...prev };
+        ids.forEach((id) => {
+          next[id] = { status: 'sold', soldTo: uid, soldAt: completedAt, paymentId };
+        });
+        return next;
+      });
+      setPayments((prev) => [
+        {
+          paymentId,
+          uid,
+          seatIds: ids,
+          amount,
+          currency: 'INR',
+          method,
+          last4: method === 'card' ? digits.slice(-4) : null,
+          status: 'success',
+          createdAt: completedAt,
+          completedAt,
+        },
+        ...prev,
+      ]);
       addLog('Payment successful', `${paymentId} · ${ids.length} ticket(s) · ${inr(amount)}`);
       setReceipt({ paymentId, amount, ids, method, last4: digits.slice(-4) });
       setPayStatus('success');
       setCard({ number: '', exp: '', cvv: '', name: '' });
       setUpi('');
     } catch (err) {
-      try {
-        await updateDoc(payRef(paymentId), { status: 'failed', reason: err.message });
-      } catch {
-        /* ignore */
-      }
       addLog('Payment failed', `${paymentId} · ${err.message}`);
       setPayStatus('failed');
       setPayMsg(err.message);
@@ -537,10 +412,32 @@ export default function ColdplayPage() {
     setRefundStatus('processing');
     setRefundMsg('');
     try {
-      await new Promise((r) => setTimeout(r, 1200)); // pretend to talk to the bank
-      const amount = await refundTx(paymentId, chosen, uid);
-      addLog('Refund issued', `${paymentId} · ${chosen.length} ticket(s) · ${inr(amount)} to ${where_}`);
-      setRefundResult({ paymentId, amount, count: chosen.length, where: where_ });
+      await new Promise((r) => setTimeout(r, 1200));
+      const todo = chosen.filter((id) => refundableIds(refundTarget).includes(id));
+      if (!todo.length) throw new Error('These tickets were already refunded.');
+      const amount = todo.reduce((sum, id) => sum + SEAT[id].tier.price, 0);
+      const allRefunded = [...refundedIds(refundTarget), ...todo];
+
+      setSeatData((prev) => {
+        const next = { ...prev };
+        todo.forEach((id) => delete next[id]);
+        return next;
+      });
+      setPayments((prev) =>
+        prev.map((p) =>
+          p.paymentId === paymentId
+            ? {
+                ...p,
+                status: allRefunded.length === p.seatIds.length ? 'refunded' : 'partially_refunded',
+                refundedSeatIds: allRefunded,
+                refundedAmount: (p.refundedAmount || 0) + amount,
+                refundedAt: Date.now(),
+              }
+            : p
+        )
+      );
+      addLog('Refund issued', `${paymentId} · ${todo.length} ticket(s) · ${inr(amount)} to ${where_}`);
+      setRefundResult({ paymentId, amount, count: todo.length, where: where_ });
       setRefundStatus('success');
     } catch (err) {
       console.error('Refund failed:', err);
@@ -552,22 +449,6 @@ export default function ColdplayPage() {
 
   const timerClass = `font-mono text-xl font-bold ${remaining <= 20 ? 'text-[#ff6b91]' : 'text-[#8fd8ff]'}`;
   const activity = showAll ? log : log.slice(0, 1);
-
-  if (!firebaseReady) {
-    return (
-      <div className={PAGE} style={FONT}>
-        <main className="mx-auto w-[min(1100px,calc(100%-40px))] py-8">
-          <div className={PANEL}>
-            <h2 className="text-lg font-bold">Firebase is not configured</h2>
-            <p className={`${MUTED} mt-2 text-sm leading-relaxed`}>
-              Add VITE_FIREBASE_API_KEY, VITE_FIREBASE_AUTH_DOMAIN, VITE_FIREBASE_PROJECT_ID and VITE_FIREBASE_APP_ID to
-              frontend/.env, then restart <code>npm run dev</code>.
-            </p>
-          </div>
-        </main>
-      </div>
-    );
-  }
 
   return (
     <div className={PAGE} style={FONT}>
@@ -719,7 +600,7 @@ export default function ColdplayPage() {
                 <button
                   type="button"
                   className={`${BTN_HOLD} mt-5`}
-                  disabled={busy || !uid || totalQty === 0}
+                  disabled={busy || totalQty === 0}
                   onClick={holdTickets}
                 >
                   Hold tickets
@@ -740,8 +621,6 @@ export default function ColdplayPage() {
                   >
                     {problem}
                   </p>
-                ) : !uid ? (
-                  <p className={`mt-4 text-center text-[11px] ${MUTED}`}>Connecting to Firebase…</p>
                 ) : (
                   <p className={`mt-4 text-center text-[11px] ${MUTED}`}>We hold your tickets for {HOLD_LABEL}</p>
                 )}
