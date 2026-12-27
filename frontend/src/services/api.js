@@ -27,7 +27,7 @@ export function newIdempotencyKey(prefix = 'idem') {
     : `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-async function request(path, { method = 'GET', body, headers = {}, idempotencyKey } = {}) {
+async function request(path, { method = 'GET', body, headers = {}, idempotencyKey, keepalive } = {}) {
   const token = getToken();
   const res = await fetch(`${BASE_URL}${path}`, {
     method,
@@ -38,6 +38,7 @@ async function request(path, { method = 'GET', body, headers = {}, idempotencyKe
       ...headers,
     },
     body: body !== undefined ? JSON.stringify(body) : undefined,
+    ...(keepalive ? { keepalive } : {}), // lets the request finish while the page closes
   });
 
   const text = await res.text();
@@ -81,8 +82,9 @@ export const api = {
   releaseHold: (holdId, userId) =>
     request(
       `/api/v1/allocations/holds/${holdId}/release${userId ? `?userId=${encodeURIComponent(userId)}` : ''}`,
-      { method: 'POST' }
+      { method: 'POST', keepalive: true }
     ),
+  extendHold: (holdId) => request(`/api/v1/allocations/holds/${holdId}/extend`, { method: 'POST' }),
   getHold: (holdId) => request(`/api/v1/allocations/holds/${holdId}`),
   activeHolds: (mine = true, userId) => {
     const params = new URLSearchParams({ mine: String(mine) });

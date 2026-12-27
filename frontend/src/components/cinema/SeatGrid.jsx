@@ -1,7 +1,8 @@
-// Seat map: screen at the top, Silver (front) → Gold (middle) → Recliner (back), aisle in the middle.
+﻿// Seat map: screen at the top, Silver (front) -> Gold (middle) -> Recliner (back), aisle in the middle.
 // Owner: Aliza.
 import React from 'react';
 import { MAX_SEATS, SEATS } from './cinemaLayout';
+import { getTierColorStyle } from './cinemaColorCoding';
 
 // grey = available · amber = on hold (others) · red = taken · indigo = selected / held by me
 const SEAT_STATE = {
@@ -9,8 +10,14 @@ const SEAT_STATE = {
   selected: 'border-indigo-300 bg-indigo-500 text-white ring-2 ring-indigo-400/50',
   mine: 'border-indigo-300 bg-indigo-500 text-white ring-2 ring-indigo-400/50 cursor-default',
   'mine-sold': 'border-rose-500 bg-rose-600 text-white cursor-default',
-  held: 'border-amber-400 bg-amber-500 text-amber-950 cursor-not-allowed',
+  held: 'border-amber-300 bg-amber-400 text-slate-950 ring-2 ring-amber-300/60 cursor-not-allowed',
   sold: 'border-rose-500 bg-rose-600 text-white cursor-not-allowed',
+};
+
+const SECTION_TIER_MAP = {
+  RCL: 'vip',
+  GLD: 'premium',
+  SLV: 'standard',
 };
 
 export default function SeatGrid({ sections, stateOf, selectedCount, activeSectionId, onToggle }) {
@@ -34,10 +41,11 @@ export default function SeatGrid({ sections, stateOf, selectedCount, activeSecti
           {sections.map((section) => {
             const dimmed = activeSectionId && section.id !== activeSectionId;
             const wide = section.id === 'RCL';
+            const tierStyle = getTierColorStyle(SECTION_TIER_MAP[section.id] || 'standard');
             return (
               <div key={section.id} className={`mb-4 transition ${dimmed ? 'opacity-50' : ''}`}>
                 <div className="mb-2 flex items-center gap-3 text-[11px] font-bold uppercase tracking-[1.5px] text-slate-400">
-                  <span>
+                  <span className={tierStyle.accentText}>
                     {section.name} · {section.position}
                   </span>
                   <span className="h-px flex-1 bg-slate-700/70" />
@@ -61,7 +69,9 @@ export default function SeatGrid({ sections, stateOf, selectedCount, activeSecti
                               onClick={() => onToggle(seat.id)}
                               className={`h-7 shrink-0 rounded-md border text-[10px] font-semibold transition ${
                                 wide ? 'w-10' : 'w-8'
-                              } ${SEAT_STATE[st]}`}
+                              } ${SEAT_STATE[st] || SEAT_STATE.free} ${
+                                st === 'free' ? tierStyle.borderClass : ''
+                              }`}
                             >
                               {seat.id}
                             </button>

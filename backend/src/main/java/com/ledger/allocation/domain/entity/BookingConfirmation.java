@@ -22,6 +22,8 @@ public class BookingConfirmation {
     private Long paymentId;
     @Column(nullable = false)
     private long amount;
+    @Column(nullable = false)
+    private long refundedAmount;
     @Column(nullable = false, length = 20)
     private String status;
     @Column(nullable = false)
@@ -47,6 +49,9 @@ public class BookingConfirmation {
 
     public long getAmount() { return amount; }
     public void setAmount(long amount) { this.amount = amount; }
+
+    public long getRefundedAmount() { return refundedAmount; }
+    public void setRefundedAmount(long refundedAmount) { this.refundedAmount = refundedAmount; }
 
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }

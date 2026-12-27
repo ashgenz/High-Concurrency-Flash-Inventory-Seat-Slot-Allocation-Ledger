@@ -5,7 +5,7 @@ export const EVENT_ID = 'cinema-001'; // Firestore: events/cinema-001/seats/{sea
 export const POOL_LABEL = 'cinema-hall-1';
 export const MAX_SEATS = 5; // max seats per booking
 export const HOLD_SECONDS = 120; // 2-minute hold to pay
-export const GRACE_SECONDS = 20; // "ghost hold" grace after the timer ends (one retry allowed)
+export const GRACE_SECONDS = 30; // "ghost hold": extra time from the backend when the timer ends
 
 // Sections from the screen backwards: Silver (front), Gold (middle), Recliner (back).
 export const SECTIONS = [

@@ -1,4 +1,4 @@
-// Circular hold countdown: 2-minute hold, then a 20-second "ghost hold" grace with one retry.
+// Circular hold countdown: 2-minute hold, then 30 extra seconds ("ghost hold") to pay.
 // Owner: Aliza.
 import React from 'react';
 import { GRACE_SECONDS, HOLD_SECONDS, UI, mmss } from './cinemaLayout';
@@ -6,10 +6,10 @@ import { GRACE_SECONDS, HOLD_SECONDS, UI, mmss } from './cinemaLayout';
 const R = 30;
 const CIRC = 2 * Math.PI * R;
 
-export default function HoldTimer({ phase, secondsLeft, retried, busy, onRetry }) {
+export default function HoldTimer({ phase, secondsLeft }) {
   if (phase !== 'HELD' && phase !== 'GRACE') return null;
   const grace = phase === 'GRACE';
-  const totalSeconds = grace ? GRACE_SECONDS : retried ? GRACE_SECONDS : HOLD_SECONDS;
+  const totalSeconds = grace ? GRACE_SECONDS : HOLD_SECONDS;
   const progress = Math.min(1, Math.max(0, secondsLeft / totalSeconds));
   const ringColor = grace || secondsLeft <= 20 ? '#f59e0b' : '#818cf8';
 
@@ -40,7 +40,7 @@ export default function HoldTimer({ phase, secondsLeft, retried, busy, onRetry }
           <div className="text-[14px] font-bold text-slate-100">{grace ? 'Ghost hold: last chance' : 'Seats held for you'}</div>
           <p className="mt-0.5 text-[12px] leading-snug text-slate-400">
             {grace
-              ? `Timer ended. Seats are kept ${GRACE_SECONDS}s more: pay now${retried ? '' : ' or retry once'}.`
+              ? `Timer ended. Seats are kept ${GRACE_SECONDS}s more: pay now.`
               : 'Complete payment before the timer ends. Unpaid chairs are auto-released.'}
           </p>
           <span
@@ -52,11 +52,6 @@ export default function HoldTimer({ phase, secondsLeft, retried, busy, onRetry }
           </span>
         </div>
       </div>
-      {grace && !retried && (
-        <button type="button" className={`${UI.BTN} ${UI.BTN_WARN} mt-3`} disabled={busy} onClick={onRetry}>
-          Retry (+{GRACE_SECONDS}s)
-        </button>
-      )}
     </div>
   );
 }

@@ -184,8 +184,8 @@ export default function CheckoutPanel({
             <span className="font-bold text-rose-100">
               Payment declined / OTP delayed.
             </span>{" "}
-            Your seats are still held. You have a 20-second window to retry
-            payment or change seats.
+            Your seats are still held. Retry payment or change seats before the
+            timer ends.
           </p>
         </div>
       )}

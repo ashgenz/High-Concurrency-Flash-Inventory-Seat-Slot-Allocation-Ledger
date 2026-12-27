@@ -1,56 +1,79 @@
-const formatINR = (n) => `₹${Number(n || 0).toLocaleString("en-IN")}`;
+﻿import { Check } from 'lucide-react';
+import { UI, inr } from './cinemaLayout';
 
-export default function TicketTypeSelector({ types = [], selected, onChange }) {
+export default function TicketTypeSelector({
+  types = [],
+  selectedIds,
+  selected,
+  onToggle,
+  onChange,
+  disabled = false,
+}) {
+  const isMulti = Array.isArray(selectedIds);
+  const activeIds = isMulti ? selectedIds : selected ? [selected] : [];
+  const sorted = [...types].sort((a, b) => (b.price || 0) - (a.price || 0));
+
+  const handleSelect = (id) => {
+    if (disabled) return;
+    if (onToggle) onToggle(id);
+    else if (onChange) onChange(id);
+  };
+
   return (
-    <section className="rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:p-5">
-      <h2 className="mb-3 text-base font-bold text-white">Choose ticket type</h2>
+    <div className={UI?.PANEL || 'rounded-xl border border-slate-700/50 bg-[#0f1629] p-4'}>
+      <div className="mb-3 flex items-center justify-between">
+        <h3 className={UI?.TITLE || 'text-sm font-semibold text-slate-100'}>
+          Choose ticket type
+        </h3>
+        {isMulti && (
+          <span className="text-[11px] text-indigo-300">
+            {activeIds.length} selected
+          </span>
+        )}
+      </div>
 
-      <div role="radiogroup" aria-label="Ticket type" className="flex flex-col gap-2.5">
-        {types.map((type) => {
-          const active = type.id === selected;
+      <div className="space-y-2">
+        {sorted.map((tier) => {
+          const isSelected = activeIds.includes(tier.id);
           return (
             <button
-              key={type.id}
+              key={tier.id}
               type="button"
-              role="radio"
-              aria-checked={active}
-              onClick={() => onChange?.(type.id)}
-              className={`flex w-full items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
-                active
-                  ? "border-indigo-500 bg-indigo-950/60 ring-1 ring-indigo-500"
-                  : "border-slate-700 bg-slate-950 hover:border-slate-600 hover:bg-slate-900"
+              disabled={disabled}
+              aria-pressed={isSelected}
+              onClick={() => handleSelect(tier.id)}
+              className={`flex w-full items-center gap-3 rounded-lg border p-3 text-left transition ${
+                disabled
+                  ? 'cursor-not-allowed border-slate-700/40 bg-slate-900/40 opacity-50'
+                  : isSelected
+                    ? 'border-indigo-500 bg-indigo-500/15'
+                    : 'border-slate-700/50 bg-slate-900/50 hover:border-slate-600'
               }`}
             >
-              <span className="flex items-center gap-3">
-                <span
-                  className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2 ${
-                    active ? "border-indigo-400" : "border-slate-600"
-                  }`}
-                >
-                  {active && <span className="h-2 w-2 rounded-full bg-indigo-400" />}
-                </span>
-                <span>
-                  <span className="block text-sm font-bold text-white">
-                    {type.name}
-                  </span>
-                  {type.description && (
-                    <span className="mt-0.5 block text-xs text-slate-500">
-                      {type.description}
-                    </span>
-                  )}
-                </span>
-              </span>
               <span
-                className={`text-base font-bold ${
-                  active ? "text-indigo-300" : "text-white"
+                className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                  isSelected
+                    ? 'border-indigo-400 bg-indigo-500 text-white'
+                    : 'border-slate-500 bg-transparent'
                 }`}
               >
-                {formatINR(type.price)}
+                {isSelected && <Check className="h-3 w-3" />}
+              </span>
+
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium text-slate-100">{tier.name}</p>
+                {tier.perk && (
+                  <p className="truncate text-xs text-slate-400">{tier.perk}</p>
+                )}
+              </div>
+
+              <span className="shrink-0 text-sm font-semibold text-slate-100">
+                {typeof inr === 'function' ? inr(tier.price) : `₹${tier.price}`}
               </span>
             </button>
           );
         })}
       </div>
-    </section>
+    </div>
   );
 }

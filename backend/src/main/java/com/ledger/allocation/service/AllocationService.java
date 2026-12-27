@@ -33,6 +33,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -66,6 +67,7 @@ public class AllocationService {
     private final ClockProvider clock;
     private final TransactionTemplate tx;
     private final int maxRetries;
+    private final int ghostHoldSeconds;
 
     public AllocationService(InventoryService inventory, ReservationHoldRepository holds,
                              InventoryShardRepository shards, SeatRepository seats, HoldSeatRepository holdSeats,
@@ -73,7 +75,8 @@ public class AllocationService {
                              HoldQuotaPolicy quotaPolicy, ShardSelectionPolicy shardPolicy, JitterPolicy jitterPolicy,
                              HoldExpiryDelayQueue expiryQueue, ExpirySweeperService expiryService,
                              ClockProvider clock, PlatformTransactionManager txManager,
-                             @Value("${allocation.max-retries:8}") int maxRetries) {
+                             @Value("${allocation.max-retries:8}") int maxRetries,
+                             @Value("${allocation.ghost-hold-seconds:30}") int ghostHoldSeconds) {
         this.inventory = inventory;
         this.holds = holds;
         this.shards = shards;
@@ -89,6 +92,7 @@ public class AllocationService {
         this.clock = clock;
         this.tx = new TransactionTemplate(txManager);
         this.maxRetries = maxRetries;
+        this.ghostHoldSeconds = ghostHoldSeconds;
     }
 
     // ================================================================== HOLD
@@ -97,9 +101,24 @@ public class AllocationService {
         InventorySlot slot = inventory.getSlotEntity(request.slotId());
         List<String> seatLabels = request.seatIds() == null ? List.of()
                 : new ArrayList<>(new LinkedHashSet<>(request.seatIds().stream().map(String::trim).toList()));
+        Map<String, Integer> tierQuantities = normalizeTiers(request.tierQuantities());
+
+        if (!tierQuantities.isEmpty()) {
+            if (!seatLabels.isEmpty()) {
+                throw new BadRequestException("AMBIGUOUS_SEAT_SELECTION", "Provide either seatIds or tierQuantities, not both");
+            }
+            if (!slot.isSeated()) {
+                throw new BadRequestException("TIERS_NOT_SUPPORTED", "This event does not support tier selection");
+            }
+            int quantity = tierQuantities.values().stream().mapToInt(Integer::intValue).sum();
+            quotaPolicy.check(slot, userId, quantity);
+            HoldResponse response = holdByTiers(slot, userId, tierQuantities, quantity);
+            expiryQueue.schedule(response.holdId(), response.expiresAt());
+            return response;
+        }
 
         if (slot.isSeated() && seatLabels.isEmpty()) {
-            throw new BadRequestException("SEAT_IDS_REQUIRED", "Choose seats for this event");
+            throw new BadRequestException("SEAT_IDS_REQUIRED", "Choose seats or tiers for this event");
         }
         int quantity = slot.isSeated() ? seatLabels.size() : request.quantity();
         quotaPolicy.check(slot, userId, quantity);
@@ -109,6 +128,27 @@ public class AllocationService {
                 : holdUnits(slot, userId, quantity);
         expiryQueue.schedule(response.holdId(), response.expiresAt());
         return response;
+    }
+
+    private static Map<String, Integer> normalizeTiers(Map<String, Integer> raw) {
+        if (raw == null || raw.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Integer> normalized = new LinkedHashMap<>();
+        for (Map.Entry<String, Integer> entry : raw.entrySet()) {
+            String key = entry.getKey() == null ? "" : entry.getKey().trim();
+            int count = entry.getValue() == null ? 0 : entry.getValue();
+            if (count < 0) {
+                throw new BadRequestException("INVALID_TIER_QUANTITY", "Tier quantity cannot be negative");
+            }
+            if (count > 0) {
+                if (key.isEmpty()) {
+                    throw new BadRequestException("UNKNOWN_TIER", "Tier name cannot be blank");
+                }
+                normalized.merge(key, count, Integer::sum);
+            }
+        }
+        return normalized;
     }
 
     /** Quantity pool: optimistic retry loop across shards. */
@@ -185,6 +225,57 @@ public class AllocationService {
         return toResponse(hold, labels, 1);
     }
 
+    /** Multi-tier seat map: auto-assigns available seats per requested tier, retrying on concurrent contention. */
+    private HoldResponse holdByTiers(InventorySlot slot, String userId, Map<String, Integer> tierQuantities, int totalQuantity) {
+        for (int attempt = 1; attempt <= maxRetries; attempt++) {
+            final int currentAttempt = attempt;
+            try {
+                return tx.execute(status -> tryHoldByTiers(slot, userId, tierQuantities, totalQuantity, currentAttempt));
+            } catch (RuntimeException e) {
+                if (!InventoryService.isRetryable(e)) {
+                    throw e;
+                }
+                backoff(attempt);
+            }
+        }
+        throw new ConflictException("HIGH_CONTENTION", "Too many buyers at the same moment, please retry");
+    }
+
+    private HoldResponse tryHoldByTiers(InventorySlot slot, String userId, Map<String, Integer> tierQuantities,
+                                        int totalQuantity, int attempt) {
+        List<Seat> chosen = new ArrayList<>(totalQuantity);
+        for (Map.Entry<String, Integer> entry : tierQuantities.entrySet()) {
+            String tier = entry.getKey();
+            int needed = entry.getValue();
+            if (!seats.existsBySlotIdAndSection(slot.getId(), tier)) {
+                throw new BadRequestException("UNKNOWN_TIER", "Tier '" + tier + "' does not exist for this event");
+            }
+            List<Seat> available = seats.findBySlotIdAndSectionAndStatusOrderByIdAsc(slot.getId(), tier, SeatStatus.AVAILABLE);
+            if (available.size() < needed) {
+                throw new ConflictException("INSUFFICIENT_INVENTORY", "Not enough seats left in tier " + tier);
+            }
+            chosen.addAll(available.subList(0, needed));
+        }
+
+        ReservationHold hold = holds.save(newHold(slot, userId, chosen.size(), null));
+        List<HoldSeat> links = new ArrayList<>(chosen.size());
+        List<String> labels = new ArrayList<>(chosen.size());
+        for (Seat seat : chosen) {
+            seat.setStatus(SeatStatus.HELD);
+            seat.setHoldId(hold.getId());
+            labels.add(seat.getSeatLabel());
+            HoldSeat link = new HoldSeat();
+            link.setHoldId(hold.getId());
+            link.setSeatId(seat.getId());
+            links.add(link);
+        }
+        seats.saveAllAndFlush(chosen); // @Version check protects against concurrent buyers
+        holdSeats.saveAll(links);
+        ledger.record(LedgerEventType.HOLD_CREATED, hold.getId(), slot.getId(), chosen.size(),
+                "user=" + userId + ", tiers=" + tierQuantities + ", seats=" + String.join(",", labels) + ", attempt=" + attempt);
+        return toResponse(hold, labels, attempt);
+    }
+
     // ================================================================== CONFIRM
 
     /**
@@ -259,6 +350,37 @@ public class AllocationService {
         ledger.record(LedgerEventType.CONFIRMED, holdId, hold.getSlotId(), hold.getQuantity(),
                 "booking=" + booking.getBookingRef());
         return new ConfirmResponse(booking.getBookingRef(), HoldStatus.CONFIRMED.name(), holdId, amount);
+    }
+
+    // ================================================================== GHOST HOLD
+
+    /**
+     * Gives an unpaid hold extra time, once. Calling again changes nothing and returns the same expiry,
+     * so nobody can keep seats forever.
+     */
+    public HoldResponse extend(Long holdId, String userId) {
+        ReservationHold hold = loadOwned(holdId, userId);
+        Instant now = clock.now();
+        Instant newExpiresAt = hold.getExpiresAt().plusSeconds(ghostHoldSeconds);
+        Boolean extended = tx.execute(status -> {
+            if (holds.extendOnce(holdId, HoldStatus.HELD, newExpiresAt, now) == 0) {
+                return false;
+            }
+            ledger.record(LedgerEventType.HOLD_EXTENDED, holdId, hold.getSlotId(), hold.getQuantity(),
+                    "expiresAt=" + newExpiresAt);
+            return true;
+        });
+        ReservationHold fresh = holds.findById(holdId).orElseThrow();
+        if (Boolean.TRUE.equals(extended)) {
+            expiryQueue.cancel(holdId);
+            expiryQueue.schedule(holdId, fresh.getExpiresAt());
+        } else if (fresh.getStatus() == HoldStatus.EXPIRED
+                || (fresh.getStatus() == HoldStatus.HELD && !fresh.getExpiresAt().isAfter(now))) {
+            throw new GoneException("HOLD_EXPIRED", "This hold already expired");
+        } else if (fresh.getStatus() != HoldStatus.HELD) {
+            throw new ConflictException("HOLD_NOT_ACTIVE", "Hold is " + fresh.getStatus());
+        }
+        return toResponse(fresh, inventory.seatLabelsForHold(holdId), 1);
     }
 
     // ================================================================== RELEASE

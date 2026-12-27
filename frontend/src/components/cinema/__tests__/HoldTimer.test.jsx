@@ -1,5 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
 import HoldTimer from '../HoldTimer';
 
 describe('HoldTimer', () => {
@@ -9,7 +9,7 @@ describe('HoldTimer', () => {
   });
 
   it('counts down the 2-minute hold', () => {
-    render(<HoldTimer phase="HELD" secondsLeft={102} retried={false} />);
+    render(<HoldTimer phase="HELD" secondsLeft={102} />);
 
     expect(screen.getByRole('timer')).toHaveTextContent('01:42');
     expect(screen.getByText('Seats held for you')).toBeInTheDocument();
@@ -17,15 +17,11 @@ describe('HoldTimer', () => {
     expect(screen.queryByRole('button', { name: /Retry/ })).not.toBeInTheDocument();
   });
 
-  it('offers one retry during the 20-second grace period', () => {
-    const onRetry = vi.fn();
-    const { rerender } = render(<HoldTimer phase="GRACE" secondsLeft={12} retried={false} onRetry={onRetry} />);
+  it('shows the 30 extra seconds as the last chance to pay', () => {
+    render(<HoldTimer phase="GRACE" secondsLeft={12} />);
 
+    expect(screen.getByRole('timer')).toHaveTextContent('00:12');
     expect(screen.getByText(/last chance/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Retry/ }));
-    expect(onRetry).toHaveBeenCalledTimes(1);
-
-    rerender(<HoldTimer phase="GRACE" secondsLeft={10} retried onRetry={onRetry} />);
-    expect(screen.queryByRole('button', { name: /Retry/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/30s ghost hold/)).toBeInTheDocument();
   });
 });

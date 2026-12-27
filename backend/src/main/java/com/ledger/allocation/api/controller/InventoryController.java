@@ -4,6 +4,7 @@ import com.ledger.allocation.api.dto.request.CreateSlotRequest;
 import com.ledger.allocation.api.dto.response.SeatResponse;
 import com.ledger.allocation.api.dto.response.ShardResponse;
 import com.ledger.allocation.api.dto.response.SlotResponse;
+import com.ledger.allocation.api.dto.response.TierResponse;
 import com.ledger.allocation.service.InventoryService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -46,5 +47,10 @@ public class InventoryController {
     @GetMapping("/{slotId}/shards")
     public List<ShardResponse> shards(@PathVariable Long slotId) {
         return inventory.shards(slotId);
+    }
+
+    @GetMapping("/{slotId}/tiers")
+    public List<TierResponse> tiers(@PathVariable Long slotId) {
+        return inventory.tiers(slotId);
     }
 }

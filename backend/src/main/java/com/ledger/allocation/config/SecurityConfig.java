@@ -36,31 +36,37 @@ public class SecurityConfig {
                                                    @Value("${ratelimit.holds-per-second:20}") int holdsPerSecond)
             throws Exception {
         http
-            .csrf(csrf -> csrf.disable())
-            .cors(Customizer.withDefaults())
-            .headers(h -> h.frameOptions(f -> f.sameOrigin()))
-            .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-            .authorizeHttpRequests(auth -> {
-                auth.requestMatchers("/api/v1/auth/register", "/api/v1/auth/login").permitAll()
-                    .requestMatchers(HttpMethod.GET, "/api/v1/slots/**", "/api/v1/ledger/**").permitAll()
-                    .requestMatchers("/actuator/health/**", "/swagger-ui/**", "/swagger-ui.html",
-                            "/v3/api-docs/**", "/h2-console/**").permitAll()
-                    .requestMatchers("/api/v1/webhooks/**", "/api/v1/stress/**").permitAll()
-                    .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll();
-                if (allowAnonymous) {
-                    auth.anyRequest().permitAll();
-                } else {
-                    auth.anyRequest().authenticated();
-                }
-            })
-            .exceptionHandling(e -> e.authenticationEntryPoint((request, response, ex) -> {
-                response.setStatus(401);
-                response.setContentType("application/problem+json");
-                response.getWriter().write("{\"status\":401,\"code\":\"AUTH_REQUIRED\","
-                        + "\"message\":\"Login required\",\"timestamp\":\"" + Instant.now() + "\"}");
-            }))
-            .addFilterBefore(new JwtAuthFilter(jwtService), UsernamePasswordAuthenticationFilter.class)
-            .addFilterAfter(new RateLimitFilter(holdsPerSecond), JwtAuthFilter.class);
+                .csrf(csrf -> csrf.disable())
+                .cors(Customizer.withDefaults())
+                .headers(h -> h.frameOptions(f -> f.sameOrigin()))
+                .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .authorizeHttpRequests(auth -> {
+                    auth.requestMatchers(
+                                    "/api/v1/auth/register",
+                                    "/api/v1/auth/login",
+                                    "/api/v1/auth/forgot-password",
+                                    "/api/v1/auth/reset-password",
+                                    "/api/v1/otp/**"
+                            ).permitAll()
+                            .requestMatchers(HttpMethod.GET, "/api/v1/slots/**", "/api/v1/ledger/**").permitAll()
+                            .requestMatchers("/actuator/health/**", "/swagger-ui/**", "/swagger-ui.html",
+                                    "/v3/api-docs/**", "/h2-console/**").permitAll()
+                            .requestMatchers("/api/v1/webhooks/**", "/api/v1/stress/**").permitAll()
+                            .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll();
+                    if (allowAnonymous) {
+                        auth.anyRequest().permitAll();
+                    } else {
+                        auth.anyRequest().authenticated();
+                    }
+                })
+                .exceptionHandling(e -> e.authenticationEntryPoint((request, response, ex) -> {
+                    response.setStatus(401);
+                    response.setContentType("application/problem+json");
+                    response.getWriter().write("{\"status\":401,\"code\":\"AUTH_REQUIRED\","
+                            + "\"message\":\"Login required\",\"timestamp\":\"" + Instant.now() + "\"}");
+                }))
+                .addFilterBefore(new JwtAuthFilter(jwtService), UsernamePasswordAuthenticationFilter.class)
+                .addFilterAfter(new RateLimitFilter(holdsPerSecond), JwtAuthFilter.class);
         return http.build();
     }
 }
