@@ -23,13 +23,11 @@ export default function App() {
         >
           <Navbar />
 
-          <main
-            className="container"
+          <div
             style={{
               flex: 1,
               minWidth: 0,
               marginLeft: '72px', // remove if Navbar is not position: fixed
-              padding: '20px',
               boxSizing: 'border-box',
             }}
           >
@@ -58,10 +56,8 @@ export default function App() {
                   </ProtectedRoute>
                 }
               />
-
-             
             </Routes>
-          </main>
+          </div>
         </div>
       </AuthProvider>
     </BrowserRouter>

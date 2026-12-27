@@ -67,7 +67,7 @@ const refundableIds = (p) =>
     : [];
 
 /* ------------------------- Tailwind class presets ------------------------- */
-const PAGE = 'min-h-screen bg-[#0b0a1f] text-[#f4f2ff]';
+const PAGE = 'min-h-screen w-full min-w-0 flex-1 bg-[#0b0a1f] text-[#f4f2ff]';
 const FONT = { fontFamily: "'Sora', 'Space Grotesk', system-ui, -apple-system, 'Segoe UI', sans-serif" };
 const PANEL = 'rounded-2xl bg-[#15122e] p-6';
 const MUTED = 'text-[#a9a3d6]';
