@@ -27,8 +27,9 @@ security:
     secret: ${JWT_SECRET:change-this-demo-secret-to-a-long-random-string-32+}
     ttl-minutes: 240
 
-# ---- OTP (payment step) ----
+# ---- OTP (payment, register, forgot-password) ----
 otp:
+  provider: ${OTP_PROVIDER:logging}      # 'logging' for local/tests, 'twofactor' for real SMS
   length: 6
   ttl-seconds: 180                       # code valid for 3 minutes
   max-attempts: 5                        # then LOCKED
@@ -36,9 +37,15 @@ otp:
   max-resends: 3
   max-sends-per-window: 5                # per user ...
   window-minutes: 10                     # ... per 10 minutes
-  demo-mode: true                        # true = response includes devCode + code in server log
+  demo-mode: ${OTP_DEMO_MODE:true}       # true = response includes devCode + code in server log (set false in prod)
   require-challenge: false               # true = payments must use an OTP from /api/v1/otp/send
   secret: ${OTP_SECRET:change-this-otp-pepper-secret}
+
+# ---- 2Factor.in SMS Gateway ----
+twofactor:
+  api-key: ${TWOFACTOR_API_KEY:}
+  otp-template: ${TWOFACTOR_OTP_TEMPLATE:} # optional approved DLT/OTP template name
+  base-url: https://2factor.in/API/V1
 
 ratelimit:
   holds-per-second: 20                   # per user / IP on POST /api/v1/allocations/**

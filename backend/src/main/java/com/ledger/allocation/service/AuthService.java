@@ -2,8 +2,11 @@ package com.ledger.allocation.service;
 
 import com.ledger.allocation.api.dto.request.LoginRequest;
 import com.ledger.allocation.api.dto.request.RegisterRequest;
+import com.ledger.allocation.api.dto.request.ResetPasswordRequest;
 import com.ledger.allocation.api.dto.response.AuthResponse;
+import com.ledger.allocation.api.dto.response.OtpSendResponse;
 import com.ledger.allocation.domain.entity.User;
+import com.ledger.allocation.domain.enums.OtpChannel;
 import com.ledger.allocation.domain.enums.Role;
 import com.ledger.allocation.domain.exception.ApiException;
 import com.ledger.allocation.domain.exception.ConflictException;
@@ -16,7 +19,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Registration and login. Passwords are BCrypt-hashed; login returns a JWT. */
+/** Registration, login, and OTP-backed password reset. Passwords are BCrypt-hashed; login returns a JWT. */
 @Service
 public class AuthService {
 
@@ -24,13 +27,18 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
     private final ClockProvider clock;
+    private final OtpService otpService;
 
-    public AuthService(UserRepository users, PasswordEncoder passwordEncoder, JwtService jwtService,
-                       ClockProvider clock) {
+    public AuthService(UserRepository users,
+                       PasswordEncoder passwordEncoder,
+                       JwtService jwtService,
+                       ClockProvider clock,
+                       OtpService otpService) {
         this.users = users;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
         this.clock = clock;
+        this.otpService = otpService;
     }
 
     @Transactional
@@ -38,9 +46,13 @@ public class AuthService {
         if (users.existsByEmailIgnoreCase(request.email())) {
             throw new ConflictException("EMAIL_TAKEN", "An account with this email already exists");
         }
+        String normalizedPhone = request.phone().trim();
+        otpService.assertVerifiedAndConsume(request.otpChallengeId(), normalizedPhone, "REGISTER");
+
         User user = new User();
         user.setName(request.name().trim());
         user.setEmail(request.email().trim().toLowerCase());
+        user.setPhone(normalizedPhone);
         user.setPasswordHash(passwordEncoder.encode(request.password()));
         user.setRole(Role.USER);
         user.setCreatedAt(clock.now());
@@ -68,6 +80,24 @@ public class AuthService {
             throw new NotFoundException("USER_NOT_FOUND", "User not found");
         }
         return new AuthResponse(null, String.valueOf(user.getId()), user.getName(), user.getEmail(), user.getRole().name());
+    }
+
+    public OtpSendResponse requestPasswordReset(String phone) {
+        String normalizedPhone = phone.trim();
+        users.findByPhone(normalizedPhone)
+                .orElseThrow(() -> new NotFoundException("USER_NOT_FOUND", "No account found for this phone number."));
+        return otpService.sendAuthOtp(OtpChannel.SMS, normalizedPhone, "PASSWORD_RESET");
+    }
+
+    @Transactional
+    public void resetPassword(ResetPasswordRequest request) {
+        String normalizedPhone = request.phone().trim();
+        otpService.assertVerifiedAndConsume(request.otpChallengeId(), normalizedPhone, "PASSWORD_RESET");
+
+        User user = users.findByPhone(normalizedPhone)
+                .orElseThrow(() -> new NotFoundException("USER_NOT_FOUND", "No account found for this phone number."));
+        user.setPasswordHash(passwordEncoder.encode(request.newPassword()));
+        users.save(user);
     }
 
     private AuthResponse toResponse(User user) {

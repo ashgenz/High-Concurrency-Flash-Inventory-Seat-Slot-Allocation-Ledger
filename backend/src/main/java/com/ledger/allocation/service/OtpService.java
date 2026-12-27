@@ -19,6 +19,7 @@ import com.ledger.allocation.repository.OtpChallengeRepository;
 import com.ledger.allocation.repository.ReservationHoldRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -29,12 +30,12 @@ import java.time.Instant;
 import java.util.HexFormat;
 
 /**
- * OTP for the payment step.
+ * OTP for payment, registration, and password reset.
  * <ul>
  *   <li>Code: 6 random digits from SecureRandom, valid for otp.ttl-seconds (default 180 s).</li>
  *   <li>Stored as SHA-256(salt : code : server secret); compared in constant time.</li>
  *   <li>Limits: 5 wrong attempts then LOCKED, 30 s resend cooldown, 3 resends, 5 OTPs per user per 10 min.</li>
- *   <li>Single use: a payment consumes a VERIFIED OTP exactly once (guarded UPDATE).</li>
+ *   <li>Single use: a payment or auth flow consumes a VERIFIED OTP exactly once.</li>
  * </ul>
  */
 @Service
@@ -130,6 +131,37 @@ public class OtpService {
         return toSendResponse(c, code);
     }
 
+    /** Auth flows (REGISTER / PASSWORD_RESET): sends an OTP without requiring a hold. */
+    public OtpSendResponse sendAuthOtp(OtpChannel channel, String destination, String purpose) {
+        String normalized = destination.trim();
+        validateDestination(channel, normalized);
+
+        String bucketKey = purpose + ":" + normalized;
+        Instant now = clock.now();
+        long recent = challenges.countByUserIdAndCreatedAtAfter(bucketKey, now.minus(Duration.ofMinutes(windowMinutes)));
+        if (recent >= maxSendsPerWindow) {
+            throw new QuotaExceededException("OTP_RATE_LIMITED",
+                    "Too many OTP requests. Try again in a few minutes.");
+        }
+
+        String code = newCode();
+        OtpChallenge c = new OtpChallenge();
+        c.setUserId(bucketKey);
+        c.setHoldId(null);
+        c.setChannel(channel);
+        c.setMaskedDestination(mask(channel, normalized));
+        applyCode(c, code, now);
+        c.setStatus(OtpStatus.PENDING);
+        c.setAttempts(0);
+        c.setMaxAttempts(maxAttempts);
+        c.setResendCount(0);
+        c.setCreatedAt(now);
+        c = challenges.save(c);
+
+        sender.send(channel, normalized, code);
+        return toSendResponse(c, code);
+    }
+
     /** New code for the same challenge, after the cooldown, at most otp.max-resends times. */
     public OtpSendResponse resend(Long challengeId, String userId, String destination) {
         OtpChallenge c = load(challengeId, userId);
@@ -215,6 +247,32 @@ public class OtpService {
             }
             throw new ConflictException("OTP_NOT_VERIFIED", "OTP is " + fresh.getStatus());
         }
+    }
+
+    /** Used by register and reset-password: ensures the challenge is VERIFIED for this purpose & destination, then consumes it. */
+    @Transactional
+    public void assertVerifiedAndConsume(Long challengeId, String destination, String purpose) {
+        String normalized = destination.trim();
+        OtpChallenge c = challenges.findById(challengeId)
+                .orElseThrow(() -> new NotFoundException("OTP_NOT_FOUND", "No OTP with id " + challengeId));
+
+        String expectedBucket = purpose + ":" + normalized;
+        if (!expectedBucket.equals(c.getUserId())) {
+            throw new BadRequestException("OTP_PURPOSE_MISMATCH", "This OTP is not valid for " + purpose);
+        }
+        if (c.getStatus() == OtpStatus.CONSUMED) {
+            throw new ConflictException("OTP_ALREADY_USED", "This OTP was already used");
+        }
+        if (c.getStatus() != OtpStatus.VERIFIED) {
+            throw new ConflictException("OTP_NOT_VERIFIED", "OTP must be verified first");
+        }
+        if (!c.getExpiresAt().isAfter(clock.now())) {
+            c.setStatus(OtpStatus.EXPIRED);
+            challenges.save(c);
+            throw new GoneException("OTP_EXPIRED", "This OTP has expired. Request a new one.");
+        }
+        c.setStatus(OtpStatus.CONSUMED);
+        challenges.save(c);
     }
 
     // ------------------------------------------------------------------ helpers
